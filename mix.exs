@@ -1,7 +1,7 @@
 defmodule DicEx.MixProject do
   use Mix.Project
 
-  @version "0.3.0"
+  @version "0.4.0"
   @source_url "https://github.com/akorda-software/dic_ex"
   @description """
   Pixel-art 3D dice roller for Phoenix LiveView. Authoritative rolls in Elixir

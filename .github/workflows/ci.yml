@@ -61,6 +61,8 @@ jobs:
         run: mix compile --warnings-as-errors
       - name: Run tests
         run: mix test
+      - name: Core works without optional dependencies
+        run: elixir scripts/check_core.exs
 
   assets:
     name: Assets (node --test + bundle freshness)
@@ -81,11 +83,15 @@ jobs:
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
       - name: Lifecycle and geometry tests
-        run: node --test test/lifecycle.test.mjs
+        run: node --test test/*.test.mjs
       - name: Prebuilt bundles match assets/src
         run: |
           node build.mjs
           git diff --exit-code -- ../priv/static
+      - name: Install Chromium for real renderer checks
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Real WebGL and Rapier rendering
+        run: pnpm test:browser
 
   dialyzer:
     name: Type check (dialyzer)

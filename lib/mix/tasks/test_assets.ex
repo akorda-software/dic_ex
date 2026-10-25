@@ -6,7 +6,7 @@ defmodule Mix.Tasks.DicEx.TestAssets do
   @impl true
   def run(_args) do
     {_output, status} =
-      System.cmd("node", ["--test", "assets/test/lifecycle.test.mjs"],
+      System.cmd("node", ["--test" | Path.wildcard("assets/test/*.test.mjs")],
         stderr_to_stdout: true,
         into: IO.binstream(:stdio, :line)
       )

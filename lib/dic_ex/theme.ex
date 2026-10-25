@@ -57,6 +57,81 @@ defmodule DicEx.Theme do
 
   @builtins %{
     "obsidian" => @defaults,
+    "frost" =>
+      Map.merge(@defaults, %{
+        bg: "#eff6ff",
+        panel: "#e0edf9",
+        edge: "#8ba9c4",
+        ink: "#18334d",
+        muted: "#476683",
+        accent: "#166b9c",
+        good: "#176b45",
+        bad: "#b42338",
+        stage_glow: "rgba(56, 189, 248, 0.16)",
+        stage_tile_a: "#e7f0f8",
+        stage_tile_b: "#dce8f3",
+        control_bg: "#d2e3f1",
+        input_bg: "#ffffff",
+        pill_bg: "#e7f0f8",
+        roll_ink: "#ffffff",
+        roll_border: "#145477",
+        roll_hover: "#197fb7",
+        face: "#f8fcff",
+        face_edge: "#88b3d4",
+        pip: "#18334d",
+        pip_shadow: "#b0cce1",
+        sheen: "#ffffff"
+      }),
+    "forest" =>
+      Map.merge(@defaults, %{
+        bg: "#0e1c16",
+        panel: "#15291e",
+        edge: "#42684b",
+        ink: "#e3eac9",
+        muted: "#9aaf8d",
+        accent: "#b6cf78",
+        good: "#82d4a2",
+        bad: "#f09b82",
+        stage_glow: "rgba(130, 180, 100, 0.16)",
+        stage_tile_a: "#17271c",
+        stage_tile_b: "#122117",
+        control_bg: "#243d2a",
+        input_bg: "#0a160f",
+        pill_bg: "#243d2a",
+        roll_ink: "#142015",
+        roll_border: "#6f8b46",
+        roll_hover: "#c9df94",
+        face: "#decea4",
+        face_edge: "#8b8057",
+        pip: "#213c28",
+        pip_shadow: "#aca274",
+        sheen: "#f0e5c5"
+      }),
+    "neon" =>
+      Map.merge(@defaults, %{
+        bg: "#0b1020",
+        panel: "#111a2e",
+        edge: "#334a70",
+        ink: "#e0f4ff",
+        muted: "#8da6c7",
+        accent: "#67e8f9",
+        good: "#86efac",
+        bad: "#fda4af",
+        stage_glow: "rgba(34, 211, 238, 0.18)",
+        stage_tile_a: "#101b30",
+        stage_tile_b: "#0d1629",
+        control_bg: "#1a2a44",
+        input_bg: "#080e1b",
+        pill_bg: "#1a2a44",
+        roll_ink: "#0b1726",
+        roll_border: "#268999",
+        roll_hover: "#a5f3fc",
+        face: "#111e36",
+        face_edge: "#256786",
+        pip: "#67e8f9",
+        pip_shadow: "#3b62b2",
+        sheen: "#243354"
+      }),
     "arcane" => %{
       bg: "#f4e4c1",
       panel: "#efe0bc",
@@ -128,18 +203,32 @@ defmodule DicEx.Theme do
     # is honoured. Only known keys and plain colour values are kept: themes may
     # come from user input, so we never create atoms from it and never let a
     # value break out of the inline `style` attribute (`;`, `url(...)`, ...).
-    normalized =
-      for {k, v} <- theme,
-          key = known_key(k),
-          key != nil,
-          safe_value?(v),
-          into: %{},
-          do: {key, v}
-
-    Map.merge(@defaults, normalized)
+    Map.merge(@defaults, normalize(theme))
   end
 
   def resolve(_theme), do: @defaults
+
+  @doc """
+  Resolves a base theme with safe, partial colour overrides. Both atom and
+  string keys are accepted, using the same validation as `resolve/1`.
+
+      iex> DicEx.Theme.resolve(:forest, %{accent: "#ffffff"}).accent
+      "#ffffff"
+  """
+  @spec resolve(term(), map()) :: map()
+  def resolve(theme, overrides) when is_map(overrides),
+    do: Map.merge(resolve(theme), normalize(overrides))
+
+  def resolve(theme, _overrides), do: resolve(theme)
+
+  defp normalize(theme) do
+    for {k, v} <- theme,
+        key = known_key(k),
+        key != nil,
+        safe_value?(v),
+        into: %{},
+        do: {key, v}
+  end
 
   @keys_by_name Map.new(Map.keys(@defaults), &{Atom.to_string(&1), &1})
 

@@ -20,7 +20,7 @@ tumble is theatre (or, in 3D mode, physics-is-truth).
 
 ```elixir
 # mix.exs
-{:dic_ex, "~> 0.1.0"}
+{:dic_ex, "~> 0.4"}
 ```
 
 Pure rolling needs **no web deps**. The LiveView component additionally needs

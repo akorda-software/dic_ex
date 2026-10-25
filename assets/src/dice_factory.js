@@ -12,14 +12,17 @@ import { makeFaceTexture } from "./pixel_textures.js"
 export function buildDie(sides, values, theme, THREE) {
   const geometry = makeGeometry(sides, THREE)
   const faces = clusterFaces(geometry, THREE, sides)
-  assignValues(faces, values, THREE)
+  // The original d10 was inward-wound. Keep its established spatial numbering
+  // while correcting its geometry and texture handedness.
+  assignValues(faces, values, sides === 10 || sides === 100 ? -1 : 1)
   applyFaceGroups(geometry, faces, THREE)
+  if (sides === 4) assignVertexLabels(faces)
   const material = makeMultiMaterial(faces, theme, THREE)
   const mesh = new THREE.Mesh(geometry, material)
   mesh.castShadow = true
 
-  // Static presentation: d4 is tilted toward the camera, every other die reads
-  // the chosen value from the top face (+Y).
+  // Tetrahedra read the upper vertex, numbered by its opposite resting face.
+  // Other dice read the chosen top face (+Y).
   return {
     mesh,
     faces,
@@ -108,9 +111,9 @@ function makeTrapezohedron(n, THREE) {
 }
 
 function pushQuad(arr, a, b, c, d) {
-  // two triangles per quad
-  pushTri(arr, a, b, c)
-  pushTri(arr, a, c, d)
+  // Outward winding: UVs, lighting and face reads share this orientation.
+  pushTri(arr, a, c, b)
+  pushTri(arr, a, d, c)
 }
 
 function pushTri(arr, a, b, c) {
@@ -127,37 +130,36 @@ function clusterFaces(geometry, THREE, sides) {
   const triCount = pos.count / 3
   const faces = []
 
-  // Every die is read from its top face (+Y). The d4 rests on a face with a
-  // vertex up, so we tilt its value face toward the camera instead of burying
-  // it against the floor (where it used to point to -Y and be invisible).
-  const topTarget = new THREE.Vector3(0, 1, 0)
-  const d4Target = new THREE.Vector3(0, 6.5, 7).normalize()
-  const readTop = sides !== 4
-  const tmp = new THREE.Vector3()
+  const target = new THREE.Vector3(0, sides === 4 ? -1 : 1, 0)
 
   for (let t = 0; t < triCount; t++) {
     const a = new THREE.Vector3().fromBufferAttribute(pos, t * 3)
     const b = new THREE.Vector3().fromBufferAttribute(pos, t * 3 + 1)
     const c = new THREE.Vector3().fromBufferAttribute(pos, t * 3 + 2)
-    const normal = new THREE.Vector3()
+    const cross = new THREE.Vector3()
       .subVectors(b, a)
       .cross(new THREE.Vector3().subVectors(c, a))
-      .normalize()
+    const area = cross.length() / 2
+    const normal = cross.normalize()
 
     const centroid = new THREE.Vector3().add(a).add(b).add(c).multiplyScalar(1 / 3)
 
     const existing = faces.find((f) => f.normal.dot(normal) > 1 - FACE_EPS)
     if (existing) {
       existing.triangles.push(t)
-      existing._sum.add(centroid)
-      existing._sumN.add(normal)
+      existing._sum.addScaledVector(centroid, area)
+      existing._sumN.addScaledVector(normal, area)
+      existing._area += area
       existing.count++
+      for (const vertex of [a, b, c]) addVertex(existing.vertices, vertex)
     } else {
       faces.push({
         triangles: [t],
         normal: normal.clone(),
-        _sum: centroid.clone(),
-        _sumN: normal.clone(),
+        _sum: centroid.clone().multiplyScalar(area),
+        _sumN: normal.clone().multiplyScalar(area),
+        _area: area,
+        vertices: [a, b, c],
         count: 1
       })
     }
@@ -165,22 +167,34 @@ function clusterFaces(geometry, THREE, sides) {
 
   // finalise averages + the quaternion that presents each face toward target
   for (const f of faces) {
-    f.centroid = f._sum.clone().divideScalar(f.count)
+    f.centroid = f._sum.clone().divideScalar(f._area)
     f.normal = f._sumN.clone().normalize()
-    // Shortest rotation bringing this face's value to the read direction. We do
-    // NOT force an in-plane yaw: that would make a stopped die visibly spin on
-    // itself just to "straighten" the digit. Minimal rotation only.
-    // d10 geometry has inward winding; the centroid always points outwards.
-    f.upQuaternion = quaternionAlign(f.centroid, readTop ? topTarget : d4Target, THREE)
+    // A kite's centroid vector is not parallel to its plane normal. Using the
+    // actual outward normal makes the selected face exactly horizontal.
+    f.upQuaternion = quaternionAlign(f.normal, target, THREE)
+    if (sides !== 4) {
+      // The camera sits toward +Z. Make the printed digit's top point toward
+      // -Z, so authoritative and idle dice read upright instead of sideways or
+      // upside down. Physics-truth dice never apply this presentation pose.
+      const printedUp = faceV(f.normal, THREE).negate().applyQuaternion(f.upQuaternion)
+      const desiredUp = new THREE.Vector3(0, 0, -1)
+      const angle = Math.atan2(new THREE.Vector3().crossVectors(printedUp, desiredUp).dot(target), printedUp.dot(desiredUp))
+      f.upQuaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(target, angle))
+    }
     delete f._sum
     delete f._sumN
+    delete f._area
   }
 
   return faces
 }
 
+function addVertex(vertices, vertex) {
+  if (!vertices.some((existing) => existing.distanceToSquared(vertex) < 1e-10)) vertices.push(vertex)
+}
+
 // Quaternion rotating vector `from` onto `to` (shortest arc). Used to bring a
-// face's value to the read direction (+Y, or toward the camera for the d4).
+// face's value to the read direction (+Y, or the resting face -Y for the d4).
 function quaternionAlign(from, to, THREE) {
   const q = new THREE.Quaternion()
   q.setFromUnitVectors(from.clone().normalize(), to.clone().normalize())
@@ -191,8 +205,8 @@ function quaternionAlign(from, to, THREE) {
 
 // Assigns face values honouring the opposite-faces-sum convention where the
 // polyhedron has true opposite faces (cube, octa, dodeca, icosa, trapezohedron).
-function assignValues(faces, values, THREE) {
-  const sorted = [...faces].sort((a, b) => cmpNormal(a.normal, b.normal))
+function assignValues(faces, values, normalOrder) {
+  const sorted = [...faces].sort((a, b) => normalOrder * cmpNormal(a.normal, b.normal))
   const used = new Set()
   // opposite faces sum to (min + max): 1+10=11 for a d10, 10+100=110 for a d100
   const sum = values[0] + values[values.length - 1]
@@ -203,7 +217,7 @@ function assignValues(faces, values, THREE) {
     const opp = sorted.find(
       (g) => !used.has(g) && g !== f && g.normal.dot(f.normal) < -1 + FACE_EPS
     )
-    assignNextPair(faces, f, opp, values, sum, used)
+    assignNextPair(f, opp, values, sum, used)
   }
 
   // any leftovers (e.g. tetrahedron has no opposites) get sequential values
@@ -212,12 +226,13 @@ function assignValues(faces, values, THREE) {
   }
 }
 
-function assignNextPair(faces, f, opp, values, sum, used) {
+function assignNextPair(f, opp, values, sum, used) {
   const v = takeNextValue(values, used)
   f.value = v
   used.add(f)
   if (opp) {
     opp.value = sum - v
+    used.add(opp.value)
     used.add(opp)
   }
 }
@@ -247,32 +262,50 @@ function applyFaceGroups(geometry, faces, THREE) {
   const uv = new Float32Array(pos.count * 2)
 
   faces.forEach((face, matIndex) => {
+    // A logical face has a single planar UV frame. Computing the scale per
+    // triangle creates seams through the digit on triangulated kite/pentagon
+    // faces; all triangles must share the same center, axes and radius.
+    const radius = Math.max(...face.vertices.map((v) => v.distanceTo(face.centroid)))
+    const axisU = faceU(face.normal, THREE)
+    const axisV = faceV(face.normal, THREE)
+    const project = (vertex) => {
+      const offset = vertex.clone().sub(face.centroid)
+      return { u: 0.5 - offset.dot(axisU) / (radius * 2), v: 0.5 - offset.dot(axisV) / (radius * 2) }
+    }
+    face.vertexUVs = face.vertices.map(project)
+
     for (const t of face.triangles) {
       geometry.addGroup(t * 3, 3, matIndex)
       // project the triangle into the face plane and normalise by its radius
       const a = new THREE.Vector3().fromBufferAttribute(pos, t * 3)
       const b = new THREE.Vector3().fromBufferAttribute(pos, t * 3 + 1)
       const c = new THREE.Vector3().fromBufferAttribute(pos, t * 3 + 2)
-      const radius = Math.max(
-        a.distanceTo(face.centroid),
-        b.distanceTo(face.centroid),
-        c.distanceTo(face.centroid)
-      )
       // u is negated so the digit frame (right, up) = (-faceU, -faceV) is
       // right-handed with the face normal — otherwise the number renders as a
       // mirror image. (faceU × faceV == +N, so (faceU, -faceV) is left-handed.)
-      const u = (v) => 0.5 - v.clone().sub(face.centroid).dot(faceU(face.normal, THREE)) / (radius * 2)
-      const w = (v) => 0.5 - v.clone().sub(face.centroid).dot(faceV(face.normal, THREE)) / (radius * 2)
-      uv[t * 3 * 2] = u(a)
-      uv[t * 3 * 2 + 1] = w(a)
-      uv[t * 3 * 2 + 2] = u(b)
-      uv[t * 3 * 2 + 3] = w(b)
-      uv[t * 3 * 2 + 4] = u(c)
-      uv[t * 3 * 2 + 5] = w(c)
+      for (const [index, vertex] of [a, b, c].entries()) {
+        const point = project(vertex)
+        uv[(t * 3 + index) * 2] = point.u
+        uv[(t * 3 + index) * 2 + 1] = point.v
+      }
     }
   })
 
   geometry.setAttribute("uv", new THREE.BufferAttribute(uv, 2))
+}
+
+// A d4 has no top face. Number each vertex by the opposite face's value, and
+// repeat that vertex label on all three adjoining faces. The upper vertex then
+// gives the same result as the bottom-face physics read, visibly from any side.
+function assignVertexLabels(faces) {
+  for (const face of faces) {
+    face.vertexLabels = face.vertices.map((vertex, index) => {
+      const opposite = faces.reduce((best, candidate) =>
+        candidate.normal.dot(vertex) < best.normal.dot(vertex) ? candidate : best
+      )
+      return { ...face.vertexUVs[index], value: opposite.value }
+    })
+  }
 }
 
 // Two in-plane axes for a given face normal — picks a stable tangent frame.
@@ -288,13 +321,13 @@ function faceV(normal, THREE) {
 
 function makeMultiMaterial(faces, theme, THREE) {
   return faces.map((face) => {
-    const tex = makeFaceTexture(face.value, theme, THREE)
+    const tex = makeFaceTexture(face.value, theme, THREE, { corners: face.vertexLabels })
     return new THREE.MeshStandardMaterial({
       map: tex,
       roughness: 0.55,
       metalness: 0.05,
       flatShading: true,
-      side: THREE.DoubleSide
+      side: THREE.FrontSide
     })
   })
 }

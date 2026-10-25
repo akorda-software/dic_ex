@@ -10,7 +10,7 @@ defmodule DicEx.Result do
 
   ## Example
 
-      iex> DicEx.roll("2d20kh1 + 5")
+      iex> DicEx.roll("2d20kh1 + 5", rng: DicEx.RNG.Deterministic.new([18, 7]))
       %DicEx.Result{
         expression: "2d20kh1 + 5",
         total: 23,
@@ -24,22 +24,26 @@ defmodule DicEx.Result do
         ]
       }
 
-  Note the per-group `notation` is left `nil`; the full expression is on the
-  top-level `expression` field.
+  Expression-based rolls leave per-group `notation` as `nil`; the full
+  expression is on the top-level `expression` field. Custom dice use their
+  name as the group notation.
   """
 
   defstruct expression: nil, total: 0, groups: []
 
+  @max_javascript_integer 9_007_199_254_740_991
+
   @type roll :: %{
-          value: pos_integer(),
-          kept: boolean(),
-          exploded: boolean()
+          required(:value) => integer(),
+          required(:kept) => boolean(),
+          required(:exploded) => boolean(),
+          optional(:label) => String.t()
         }
 
   @type group :: %{
           kind: :dice | :modifier,
           notation: String.t() | nil,
-          sides: pos_integer() | nil,
+          sides: pos_integer() | :fate | :custom | nil,
           subtotal: integer(),
           modifiers: [term()],
           rolls: [roll()]
@@ -54,6 +58,11 @@ defmodule DicEx.Result do
   @doc """
   Builds the payload the JavaScript hook expects for a roll animation:
   `%{expression, total, groups: [%{sides, subtotal, rolls: [%{value, kept, exploded}]}]}`.
+
+  Numeric `value` fields retain their existing representation. Faces outside
+  JavaScript's safe integer range also include an exact decimal `display_value`
+  string so the renderer can show them without rounding. Ordinary die payloads
+  keep their original shape.
   """
   def to_roll_event(%__MODULE__{} = result) do
     %{
@@ -64,14 +73,23 @@ defmodule DicEx.Result do
           %{
             sides: g.sides,
             subtotal: g.subtotal,
-            rolls: Enum.map(g.rolls, &Map.take(&1, [:value, :kept, :exploded]))
+            rolls: Enum.map(g.rolls, &roll_event/1)
           }
         end)
     }
   end
 
+  defp roll_event(roll) do
+    event = Map.take(roll, [:value, :kept, :exploded, :label])
+
+    if abs(roll.value) > @max_javascript_integer,
+      do: Map.put(event, :display_value, Integer.to_string(roll.value)),
+      else: event
+  end
+
   @doc """
-  Reduces a result to a plain map, ready for `Phoenix.json`/LLM consumption.
+  Reduces a result to a plain Elixir map, retaining modifier tuples and atoms.
+  Use `to_json_map/1` when passing the data directly to a JSON encoder.
   """
   def to_map(%__MODULE__{} = result) do
     %{
@@ -80,6 +98,31 @@ defmodule DicEx.Result do
       groups: Enum.map(result.groups, &group_to_map/1)
     }
   end
+
+  @doc """
+  Converts a result to JSON-encodable data without requiring a JSON library.
+
+  Unlike the historical `to_map/1`, this converts modifier tuples to lists
+  and atom values to strings. `to_map/1` keeps its original Elixir shape for
+  existing consumers. The output can be passed directly to `Jason.encode!/1`
+  or another JSON encoder.
+
+      iex> result = DicEx.roll("2d6kh1", rng: DicEx.RNG.Deterministic.new([2, 5]))
+      iex> [%{modifiers: modifiers}] = DicEx.Result.to_json_map(result).groups
+      iex> modifiers
+      [["keep_high", 1]]
+  """
+  @spec to_json_map(t()) :: map()
+  def to_json_map(%__MODULE__{} = result), do: result |> to_map() |> json_value()
+
+  defp json_value(value) when is_map(value),
+    do: Map.new(value, fn {key, val} -> {key, json_value(val)} end)
+
+  defp json_value(value) when is_tuple(value), do: value |> Tuple.to_list() |> json_value()
+  defp json_value(value) when is_list(value), do: Enum.map(value, &json_value/1)
+  defp json_value(value) when value in [true, false, nil], do: value
+  defp json_value(value) when is_atom(value), do: Atom.to_string(value)
+  defp json_value(value), do: value
 
   defp group_to_map(group) do
     group

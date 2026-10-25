@@ -33,6 +33,44 @@ Tests are deterministic by design: `async: true` everywhere, and randomness is
 threaded as `{DicEx.RNG.Deterministic, [outcomes]}` or pinned with `seed:` — no
 shared/global state.
 
+The test matrix also runs `elixir scripts/check_core.exs` outside Mix. This
+compiles and exercises the core with no Phoenix or Jason modules on the code
+path, protecting the optional-dependency contract. The deterministic input
+corpus covers 5,000 malformed/generated expressions without a fuzzing dependency.
+
+## Performance checks
+
+Run the dependency-free benchmark harness after changing evaluation, custom
+face lookup or exact probabilities:
+
+```bash
+MIX_ENV=prod mix run bench/benchmark.exs
+```
+
+The harness reports the median of seven warmed samples, with each sample in a
+fresh process, plus BEAM reductions. It covers compiled pools, long expressions,
+weighted-face lookup, exact keep/drop odds and streaming reductions. Timings are
+informational and are deliberately not asserted in CI.
+
+Local before/after measurements for this optimization pass (Elixir 1.20 / OTP
+29, same-machine comparisons, microseconds per operation):
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| Evaluator: 100d6, pre-parsed AST and seeded RNG | 18.6 | 6.0 |
+| Evaluator: 2,000 constant terms | 1,976 | 52 |
+| Custom die: 1,000 faces, 100 draws | 322 | 152 |
+| Exact distribution: 6d6kh3 | 44,720 | 20 |
+
+These are workload-specific measurements, not throughput guarantees. The
+checked-in harness exercises public APIs, so its times include validation and
+seed setup rather than just the lower-level evaluator. Exact statistics are
+cross-checked against an independent brute-force oracle for small pools.
+
+The renderer allocation test repeats 12,000 d6 face repaints: source canvas
+creation falls from 12,000 to six with the bounded cache. This measures
+allocations with an instrumented canvas context, not real-browser frame rate.
+
 ## Working on the frontend assets
 
 The 3D dice (Three.js + Rapier) live in `assets/src/` and ship as a prebuilt
@@ -45,6 +83,17 @@ node assets/build.mjs --watch    # or: pnpm --dir assets watch  →  fast rebuil
 ```
 
 Gotchas:
+
+- **Rendering checks:** `pnpm --dir assets test` covers lifecycle, geometry and
+  real Rapier simulations. For actual WebGL/Canvas rendering, install Chromium
+  with `pnpm --dir assets exec playwright install chromium`, then run
+  `pnpm --dir assets test:browser`. CI runs both suites. A local Chrome can be
+  selected with `DIC_EX_CHROME=/path/to/chrome`.
+- **Visual review:** `pnpm --dir assets test:visual` writes a mixed-pool screenshot
+  and an atlas of every face for d4/d6/d8/d10/d12/d20 to `/tmp/dic_ex_browser`.
+  Override the output directory with `DIC_EX_SCREENSHOTS`. Screenshots come from
+  Chromium with real WebGL and software rendering; the fixtures exercise the
+  actual hook/Three.js/Rapier code, not a full host LiveView application.
 
 - **The bundle is a committed artifact.** `priv/static/dic_ex.min.js` is *not*
   gitignored and is listed in `mix.exs` `package: files:`. Always rebuild and

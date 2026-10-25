@@ -4,6 +4,8 @@
 
 // 3x5 bitmap glyphs for 0-9. Each row is a 3-bit string.
 const GLYPHS = {
+  "-": ["000", "000", "111", "000", "000"],
+  "+": ["000", "010", "111", "010", "000"],
   "0": ["111", "101", "101", "101", "111"],
   "1": ["010", "110", "010", "010", "111"],
   "2": ["111", "001", "111", "100", "111"],
@@ -42,6 +44,18 @@ export const THEMES = {
     pipShadow: "#b98035",
     border: "#9f7635",
     sheen: "#fff1c9"
+  },
+  frost: {
+    face: "#f8fcff", faceEdge: "#88b3d4", pip: "#18334d", pipShadow: "#b0cce1",
+    border: "#8ba9c4", sheen: "#ffffff"
+  },
+  forest: {
+    face: "#decea4", faceEdge: "#8b8057", pip: "#213c28", pipShadow: "#aca274",
+    border: "#42684b", sheen: "#f0e5c5"
+  },
+  neon: {
+    face: "#111e36", faceEdge: "#256786", pip: "#67e8f9", pipShadow: "#3b62b2",
+    border: "#334a70", sheen: "#243354"
   }
 }
 
@@ -60,7 +74,7 @@ export function getPalette(theme) {
  * Pure 2D-canvas work (no Three.js), so the 2D engine reuses the exact same
  * pixel-art look as the 3D textures without pulling in WebGL.
  */
-export function drawFaceCanvas(value, theme) {
+export function drawFaceCanvas(value, theme, layout = {}) {
   const palette = getPalette(theme)
   const canvas = document.createElement("canvas")
   canvas.width = FACE_PX
@@ -87,7 +101,8 @@ export function drawFaceCanvas(value, theme) {
   drawPixelRect(ctx, b, b, FACE_PX - 2 * b, FACE_PX - 2 * b, palette.faceEdge)
 
   // Render the value with the bitmap font, centred.
-  drawNumber(ctx, String(value), palette)
+  if (layout.corners) drawCornerNumbers(ctx, layout.corners, palette)
+  else drawNumber(ctx, String(value), palette)
 
   return canvas
 }
@@ -161,8 +176,8 @@ export function drawDieFaceCanvas(value, sides, theme) {
  * Build a THREE.CanvasTexture for a single die face showing `value`.
  * The texture is NearestFilter so the bitmap font stays crisp at any distance.
  */
-export function makeFaceTexture(value, themeName, THREE) {
-  const canvas = drawFaceCanvas(value, themeName)
+export function makeFaceTexture(value, themeName, THREE, layout) {
+  const canvas = drawFaceCanvas(value, themeName, layout)
   const tex = new THREE.CanvasTexture(canvas)
   tex.magFilter = THREE.NearestFilter // crisp up close (pixel-art)
   tex.minFilter = THREE.NearestMipmapLinearFilter // smooth shimmer at a distance
@@ -170,6 +185,18 @@ export function makeFaceTexture(value, themeName, THREE) {
   tex.anisotropy = 4
   tex.colorSpace = THREE.SRGBColorSpace
   return tex
+}
+
+function drawCornerNumbers(ctx, corners, palette) {
+  for (const corner of corners) {
+    const dx = (corner.u - 0.5) * FACE_PX
+    const dy = (0.5 - corner.v) * FACE_PX
+    ctx.save()
+    ctx.translate(FACE_PX / 2 + dx * 0.5, FACE_PX / 2 + dy * 0.5)
+    ctx.rotate(Math.atan2(dx, -dy))
+    drawNumber(ctx, String(corner.value), palette, { centerX: 0, centerY: 0, maxScale: 2 })
+    ctx.restore()
+  }
 }
 
 function drawPixelRect(ctx, x, y, w, h, fill) {
@@ -211,4 +238,17 @@ function drawNumber(ctx, text, palette, layout = {}) {
       }
     })
   })
+
+  // A settled die can have any in-plane rotation. Mark the bottom of 6 and 9
+  // so rotating either digit never changes the value a player reads.
+  if (text === "6" || text === "9") {
+    const markerX = originX + scale
+    const markerY = originY + totalH + Math.max(1, Math.floor(scale / 2))
+    const markerWidth = Math.max(1, totalW - 2 * scale)
+    const markerHeight = Math.max(1, Math.floor(scale / 2))
+    ctx.fillStyle = palette.pipShadow
+    ctx.fillRect(markerX + 1, markerY + 1, markerWidth, markerHeight)
+    ctx.fillStyle = palette.pip
+    ctx.fillRect(markerX, markerY, markerWidth, markerHeight)
+  }
 }

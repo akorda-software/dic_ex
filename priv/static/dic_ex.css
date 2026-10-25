@@ -75,7 +75,7 @@
 
 .dicex-stage {
   height: var(--dicex-stage-h);
-  min-height: 240px;
+  min-height: 120px;
   background:
     linear-gradient(180deg, var(--dicex-stage-glow) 0%, rgba(20, 16, 31, 0) 60%),
     repeating-conic-gradient(var(--dicex-stage-tile-a) 0% 25%, var(--dicex-stage-tile-b) 0% 50%) 50% / 24px 24px;
@@ -100,10 +100,12 @@
 
 .dicex-tray {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
 }
 
 .dicex-die-btn,
+.dicex-preset-btn,
 .dicex-step,
 .dicex-roll-btn {
   font-family: inherit;
@@ -125,6 +127,7 @@
 }
 
 .dicex-die-btn:hover,
+.dicex-preset-btn:hover,
 .dicex-step:hover {
   background: var(--dicex-edge);
   color: #fff;
@@ -161,6 +164,7 @@
 
 .dicex-input {
   flex: 1;
+  min-width: 0;
   font-family: inherit;
   color: var(--dicex-ink);
   background: var(--dicex-input-bg);
@@ -296,7 +300,8 @@
  * dice. Each die's canvas draws its real polyhedral silhouette (triangle /
  * diamond / hexagon…) with its own fill + border, so the wrapper stays
  * transparent and only adds a drop-shadow for depth. */
-.dicex-engine-2d .dicex-stage {
+.dicex-engine-2d .dicex-stage,
+.dicex-roller[data-renderer="2d"] .dicex-stage {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -320,6 +325,24 @@
   height: 100%;
 }
 
+.dicex-die2d[data-label] {
+  height: auto;
+}
+
+.dicex-die2d[data-label] .dicex-die2d-canvas {
+  height: 72px;
+}
+
+.dicex-die-label {
+  display: block;
+  margin-top: 4px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--dicex-ink);
+}
+
 .dicex-die2d.dicex-dropped {
   opacity: 0.32;
   filter: saturate(0.35) drop-shadow(3px 3px 0 #00000055);
@@ -328,4 +351,39 @@
 @keyframes dicex-drop-2d {
   0% { transform: translateY(-10px) scale(0.9); }
   100% { transform: translateY(0) scale(1); }
+}
+
+.dicex-roller[data-show-stage="false"] .dicex-stage {
+  display: none;
+}
+
+.dicex-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dicex-preset-btn {
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.dicex-roller button:focus-visible,
+.dicex-roller input:focus-visible {
+  outline: 2px solid var(--dicex-accent);
+  outline-offset: 2px;
+}
+
+.dicex-roller[data-animation="none"] .dicex-die2d,
+.dicex-roller[data-animation="reduced"] .dicex-die2d,
+.dicex-roller[data-animation="none"] .dicex-rolling-total,
+.dicex-roller[data-animation="reduced"] .dicex-rolling-total {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dicex-roller:not([data-animation="full"]) .dicex-die2d,
+  .dicex-roller:not([data-animation="full"]) .dicex-rolling-total {
+    animation: none;
+  }
 }

@@ -18,23 +18,19 @@ defmodule DicEx.RNG.Entropy do
 
   @behaviour DicEx.RNG
 
-  # A 32-bit draw space keeps rejection waste negligible even for d100.
-  @range 0x1_0000_0000
-
   @impl true
   def roll(sides) when is_integer(sides) and sides > 0 do
-    # Largest multiple of `sides` that fits in the draw space. Values at or
-    # above it are rejected and redrawn so every face gets exactly equal odds.
-    limit = div(@range, sides) * sides
-
-    @range
-    |> Stream.unfold(fn _ -> {raw_uint32(), nil} end)
-    |> Enum.find(fn n -> n < limit end)
-    |> then(fn n -> rem(n, sides) + 1 end)
+    # Keep the efficient 32-bit path for ordinary dice, but grow the draw
+    # space for callers who explicitly allow larger sides. A fixed 32-bit
+    # range produces a zero rejection limit above 2^32 and never terminates.
+    bytes = max(4, byte_size(:binary.encode_unsigned(sides)))
+    range = Integer.pow(256, bytes)
+    limit = div(range, sides) * sides
+    draw(bytes, limit, sides)
   end
 
-  defp raw_uint32 do
-    <<n::32>> = :crypto.strong_rand_bytes(4)
-    n
+  defp draw(bytes, limit, sides) do
+    value = bytes |> :crypto.strong_rand_bytes() |> :binary.decode_unsigned()
+    if value < limit, do: rem(value, sides) + 1, else: draw(bytes, limit, sides)
   end
 end

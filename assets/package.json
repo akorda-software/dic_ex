@@ -6,13 +6,17 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "watch": "node build.mjs --watch"
+    "watch": "node build.mjs --watch",
+    "test": "node --test test/*.test.mjs",
+    "test:browser": "node --test test/browser_checks.mjs",
+    "test:visual": "node test/browser_probe.mjs"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "~0.14.0",
     "three": "~0.169.0"
   },
   "devDependencies": {
-    "esbuild": "~0.24.0"
+    "esbuild": "~0.24.0",
+    "playwright": "1.64.0"
   }
 }

@@ -32,16 +32,30 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
         *physics-is-truth*: the faces that land are reported back and become
         the result. The client decides that outcome, so only use it where
         cheating does not matter. It only applies to pools of d4/d6/d8/d10/d12/d20
-        without explode or reroll; other rolls stay server-authoritative.
+        with optional keep/drop modifiers; other rolls stay server-authoritative.
       * `rng` — RNG module or `{module, state}` for the rolls (default `nil` ⇒
         `DicEx.RNG.Default`). Pass `DicEx.RNG.Entropy` for cryptographic,
         non-replayable randomness.
       * `limits` — keyword list of parse limits passed to `DicEx.roll_e/2`
-        (`:max_dice`, `:max_sides`, `:max_length`).
+        (`:max_dice`, `:max_sides`, `:max_length`, `:max_rolls`). A pending
+        physics roll retains the limits under which it was accepted.
       * `labels` — map overriding the UI strings: `:add`, `:clear`, `:roll`,
         `:rolling`, `:placeholder`, `:input`. Defaults are English.
+      * `quick_dice` — tray dice as integers or strings (`[6, 20, "d%", "dF"]`).
+        Defaults to the classic six polyhedra; `[]` hides the tray.
+      * `presets` — up to 24 `%{label: "Attack", expression: "2d20kh1+5"}`
+        maps. Clicking a preset immediately rolls its validated expression.
+      * `theme_overrides` — partial palette layered over `theme`.
+      * `size` — `"sm"`, `"md"` (default), or `"lg"`.
+      * `stage_height` — optional height in pixels (`120..1200`).
+      * `show_controls` / `show_stage` — booleans, both default `true`.
+        With the stage hidden, rolls reveal immediately on the server.
+      * `animation` — `"auto"` (default, honours reduced-motion preferences),
+        `"full"`, `"reduced"` (brief static 2D reveal), or `"none"` (immediate).
+        Reduced or disabled animation uses the server's result in physics mode.
+      * `class` — additional CSS class for the component root.
       * `reveal_timeout` — milliseconds before the result is revealed even if the
-        dice never report settling (default `6000`).
+        dice never report settling (default `6000`, integer `0..4_294_967_295`).
       * `on_roll` — a `pid`, registered name, `{name, node}`, `{:global, name}`
         or `{:via, module, name}` to notify of every roll via `send/2` with
         `{:dic_ex_rolled, %{result: result, component: id}}`.
@@ -71,6 +85,7 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
 
     # Geometry the 3D engine can read a landed face from without bias.
     @physical_sides [4, 6, 8, 10, 12, 20]
+    @limit_options [:max_dice, :max_sides, :max_length, :max_rolls]
 
     @default_labels %{
       add: "add",
@@ -86,8 +101,6 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
     # "dic_ex:settled"/"dic_ex:landed" events are the primary, in-sync paths.
     @reveal_fallback 6000
 
-    defp quick_dice, do: @quick_dice
-
     # The LiveView hook name is what actually swaps the render engine. Both
     # hooks speak the same dic_ex:roll / dic_ex:settled contract, so the rest of
     # the component (state, roll logic, reveal) is identical for 2D and 3D.
@@ -97,8 +110,8 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
     # Theme can be a built-in name or a custom palette map. We resolve it once
     # into the chrome CSS vars (inline) and the canvas palette (JSON for the JS
     # hooks), so hosts can skin the roller without touching the bundle.
-    defp resolve_theme(theme) do
-      palette = Theme.resolve(theme)
+    defp resolve_theme(theme, overrides) do
+      palette = Theme.resolve(theme, overrides)
 
       name =
         if is_binary(theme) or (is_atom(theme) and not is_nil(theme)),
@@ -118,23 +131,28 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
       ~H"""
       <div
         id={@id}
-        class={["dicex-roller", "dicex-engine-#{@engine}", @theme_class]}
-        style={@style_vars}
+        class={["dicex-roller", "dicex-engine-#{@engine}", @theme_class, @class]}
+        style={@style_vars <> if(@stage_height, do: "; --dicex-stage-h: #{@stage_height}px", else: "")}
         phx-hook={hook_name(@engine)}
         data-palette={@canvas_palette}
+        data-size={@size}
+        data-animation={@animation}
+        data-show-stage={to_string(@show_stage)}
+        aria-busy={to_string(@rolling)}
       >
         <div
           class="dicex-stage"
           id={"#{@id}-stage"}
           data-dicex-stage
           phx-update="ignore"
+          aria-hidden="true"
         >
         </div>
 
-        <div class="dicex-controls">
-          <div class="dicex-tray">
+        <div class="dicex-controls" :if={@show_controls}>
+          <div class="dicex-tray" :if={@quick_dice != []}>
             <button
-              :for={d <- quick_dice()}
+              :for={d <- @quick_dice}
               type="button"
               class="dicex-die-btn"
               title={"#{@labels.add} #{d}"}
@@ -143,6 +161,20 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
               phx-value-die={d}
             >
               {d}
+            </button>
+          </div>
+
+          <div class="dicex-presets" :if={@presets != []}>
+            <button
+              :for={{preset, index} <- Enum.with_index(@presets)}
+              type="button"
+              class="dicex-preset-btn"
+              title={preset.expression}
+              phx-click="roll-preset"
+              phx-target={@myself}
+              phx-value-index={index}
+            >
+              {preset.label}
             </button>
           </div>
 
@@ -159,6 +191,8 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
               value={@expression}
               placeholder={@labels.placeholder}
               aria-label={@labels.input}
+              aria-invalid={to_string(not is_nil(@error))}
+              aria-describedby={@error && "#{@id}-error"}
               maxlength={@max_length}
               autocomplete="off"
             />
@@ -169,13 +203,13 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
           </form>
         </div>
 
-        <div class="dicex-error" role="alert" :if={@error}>{@error}</div>
+        <div id={"#{@id}-error"} class="dicex-error" role="alert" :if={@error}>{@error}</div>
 
-        <div class="dicex-result" :if={@rolling}>
+        <div class="dicex-result" role="status" aria-live="polite" :if={@rolling}>
           <div class="dicex-total dicex-rolling-total">{@labels.rolling}</div>
         </div>
 
-        <div class="dicex-result" :if={not @rolling and @result}>
+        <div class="dicex-result" role="status" aria-live="polite" aria-atomic="true" :if={not @rolling and @result}>
           <div class="dicex-total">{@result.total}</div>
           <div class="dicex-breakdown">
             <span :for={r <- breakdown(@result)} class={["dicex-pill", r.kept && "dicex-kept", !r.kept && "dicex-dropped"]}>
@@ -196,10 +230,12 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
        |> assign(:default, nil)
        |> assign(:result, nil)
        |> assign(:pending_result, nil)
+       |> assign(:pending_limits, [])
        |> assign(:pending_authoritative, true)
        |> assign(:rolling, false)
        |> assign(:roll_nonce, 0)
        |> assign(:error, nil)
+       |> assign(:configuration_error, nil)
        |> assign_theme("obsidian")
        |> assign(:engine, "3d")
        |> assign(:physics, false)
@@ -207,15 +243,24 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
        |> assign(:limits, [])
        |> assign(:max_length, Parser.default_limits().max_length)
        |> assign(:labels, @default_labels)
+       |> assign(:quick_dice, @quick_dice)
+       |> assign(:presets, [])
+       |> assign(:size, "md")
+       |> assign(:stage_height, nil)
+       |> assign(:show_controls, true)
+       |> assign(:show_stage, true)
+       |> assign(:animation, "auto")
+       |> assign(:class, nil)
        |> assign(:reveal_timeout, @reveal_fallback)
+       |> assign(:reveal_timer, nil)
        |> assign(:on_roll, nil)}
     end
 
     # Collapse a theme option into the three assigns the template needs:
     # the resolved palette, the optional built-in class name, and the JSON
     # canvas palette shipped to the JS hooks.
-    defp assign_theme(socket, theme) do
-      {palette, name} = resolve_theme(theme)
+    defp assign_theme(socket, theme, overrides \\ %{}) do
+      {palette, name} = resolve_theme(theme, overrides)
 
       socket
       |> assign(:theme, theme)
@@ -237,12 +282,15 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
     end
 
     def update(%{id: id} = opts, socket) do
-      limits = Map.get(opts, :limits, [])
+      previous_engine = socket.assigns.engine
+      {limits, timeout, configuration_error} = normalize_configuration(opts)
 
       socket =
         socket
         |> assign(:id, id)
-        |> assign_theme(Map.get(opts, :theme, "obsidian"))
+        |> assign(:configuration_error, configuration_error)
+        |> assign(:error, configuration_error || previous_expression_error(socket))
+        |> assign_theme(Map.get(opts, :theme, "obsidian"), Map.get(opts, :theme_overrides, %{}))
         |> assign(:engine, if(Map.get(opts, :engine) == "2d", do: "2d", else: "3d"))
         |> assign(:physics, Map.get(opts, :physics, false) == true)
         |> assign(:rng, Map.get(opts, :rng))
@@ -251,36 +299,57 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
           :max_length,
           Keyword.get(limits, :max_length, Parser.default_limits().max_length)
         )
-        |> assign(:labels, Map.merge(@default_labels, Map.get(opts, :labels, %{})))
+        |> assign(:labels, normalize_labels(Map.get(opts, :labels, %{})))
+        |> assign(
+          :quick_dice,
+          normalize_quick_dice(Map.get(opts, :quick_dice, @quick_dice), limits)
+        )
+        |> assign(:presets, normalize_presets(Map.get(opts, :presets, []), limits))
+        |> assign(:size, choice(Map.get(opts, :size), ~w(sm md lg), "md"))
+        |> assign(:stage_height, stage_height(Map.get(opts, :stage_height)))
+        |> assign(:show_controls, Map.get(opts, :show_controls, true) != false)
+        |> assign(:show_stage, Map.get(opts, :show_stage, true) != false)
+        |> assign(
+          :animation,
+          choice(Map.get(opts, :animation), ~w(auto full reduced none), "auto")
+        )
+        |> assign(:class, if(is_binary(opts[:class]), do: opts[:class]))
         |> assign(:on_roll, Map.get(opts, :on_roll))
-        |> assign(:reveal_timeout, Map.get(opts, :reveal_timeout, @reveal_fallback))
+        |> assign(:reveal_timeout, timeout)
 
-      # `default` seeds the input once (and again only if the host changes it),
-      # so a parent re-render can't overwrite what the player has built.
-      socket =
-        case Map.fetch(opts, :default) do
-          {:ok, default} when default != socket.assigns.default ->
-            socket |> assign(:default, default) |> assign(:expression, default)
-
-          _ ->
-            socket
-        end
-
-      {:ok, socket}
+      {:ok,
+       socket
+       |> assign_default(opts, configuration_error)
+       |> replay_after_engine_change(previous_engine)}
     end
 
     # Tray buttons accumulate dice into the hand, so mixed pools like
     # "1d4+2d6" build up naturally (click d4, d6, d6). Repeated clicks on the
     # same plain trailing term increment its count instead of stacking terms.
     @impl true
-    def handle_event("add-die", %{"die" => die}, socket) when die in @quick_dice do
-      {:noreply,
-       socket
-       |> assign(:expression, append_die(socket.assigns.expression, die))
-       |> assign(:error, nil)}
+    def handle_event("add-die", %{"die" => die}, socket) do
+      if die in socket.assigns.quick_dice do
+        {:noreply,
+         socket
+         |> assign(:expression, append_die(socket.assigns.expression, die))
+         |> assign(:error, nil)}
+      else
+        {:noreply, socket}
+      end
     end
 
     def handle_event("add-die", _params, socket), do: {:noreply, socket}
+
+    def handle_event("roll-preset", %{"index" => index}, socket) when is_binary(index) do
+      preset =
+        socket.assigns.presets
+        |> Enum.with_index()
+        |> Enum.find_value(fn {preset, i} -> if Integer.to_string(i) == index, do: preset end)
+
+      if preset, do: perform_roll(preset.expression, socket), else: {:noreply, socket}
+    end
+
+    def handle_event("roll-preset", _params, socket), do: {:noreply, socket}
 
     # Keeps the server's copy of the expression in sync with what is typed, so
     # tray clicks append to the visible text rather than to a stale value.
@@ -299,8 +368,8 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
     # settle animation, so we reveal the result exactly in sync with the dice.
     # The event name carries this component's id so several rollers can coexist
     # in the same LiveView without cross-firing each other's reveal.
-    def handle_event("dic_ex:settled:" <> _id, params, socket) do
-      if stale?(socket, params),
+    def handle_event("dic_ex:settled:" <> id, params, socket) do
+      if id != socket.assigns.id or stale?(socket, params),
         do: {:noreply, socket},
         else: {:noreply, maybe_reveal(socket, socket.assigns.pending_result)}
     end
@@ -310,18 +379,20 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
     # the event is just a "settled" signal. In physics mode the landed values
     # become the result after validation; anything implausible falls back to
     # the server's own roll.
-    def handle_event("dic_ex:landed:" <> _id, params, socket) do
+    def handle_event("dic_ex:landed:" <> id, params, socket) do
       %{pending_result: pending, pending_authoritative: authoritative} = socket.assigns
 
       cond do
-        stale?(socket, params) or is_nil(pending) ->
+        id != socket.assigns.id or stale?(socket, params) or is_nil(pending) ->
           {:noreply, socket}
 
         authoritative ->
           {:noreply, maybe_reveal(socket, pending)}
 
         true ->
-          {:noreply, maybe_reveal(socket, physical_result(pending, params["values"]))}
+          values = if is_map(params), do: Map.get(params, "values")
+          result = physical_result(pending, values, socket.assigns.pending_limits)
+          {:noreply, maybe_reveal(socket, result)}
       end
     end
 
@@ -331,6 +402,14 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
 
     def handle_event("roll", _params, socket) do
       perform_roll(socket.assigns.expression, socket)
+    end
+
+    defp perform_roll(_expression, %{assigns: %{configuration_error: reason}} = socket)
+         when is_binary(reason) do
+      {:noreply,
+       socket
+       |> assign(:error, reason)
+       |> push_event(error_event(socket.assigns.id), %{message: reason})}
     end
 
     defp perform_roll(expression, socket) do
@@ -344,26 +423,25 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
           # reveal the wrong roll.
           nonce = socket.assigns.roll_nonce + 1
 
-          authoritative =
-            not (socket.assigns.physics and socket.assigns.engine == "3d" and
-                   physically_rollable?(expression))
+          authoritative = server_authoritative?(socket.assigns, expression)
 
-          send_update_after(
-            self(),
-            __MODULE__,
-            %{id: socket.assigns.id, reveal_nonce: nonce},
-            socket.assigns.reveal_timeout
-          )
+          socket = arm_reveal_timer(socket, nonce)
 
-          {:noreply,
-           socket
-           |> assign(:rolling, true)
-           |> assign(:result, nil)
-           |> assign(:error, nil)
-           |> assign(:pending_result, result)
-           |> assign(:pending_authoritative, authoritative)
-           |> assign(:roll_nonce, nonce)
-           |> push_roll(result, authoritative, nonce)}
+          socket =
+            socket
+            |> assign(:rolling, true)
+            |> assign(:result, nil)
+            |> assign(:error, nil)
+            |> assign(:pending_result, result)
+            |> assign(:pending_limits, Keyword.take(socket.assigns.limits, @limit_options))
+            |> assign(:pending_authoritative, authoritative)
+            |> assign(:roll_nonce, nonce)
+            |> push_roll(result, authoritative, nonce)
+
+          socket =
+            if animated?(socket.assigns), do: socket, else: maybe_reveal(socket, result)
+
+          {:noreply, socket}
 
         {:error, reason} ->
           {:noreply,
@@ -377,6 +455,37 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
       if rng, do: [{:rng, rng} | limits], else: limits
     end
 
+    defp animated?(assigns), do: assigns.show_stage and assigns.animation != "none"
+
+    defp arm_reveal_timer(socket, nonce) do
+      socket = cancel_reveal_timer(socket)
+
+      timer =
+        if animated?(socket.assigns) do
+          send_update_after(
+            self(),
+            __MODULE__,
+            %{id: socket.assigns.id, reveal_nonce: nonce},
+            socket.assigns.reveal_timeout
+          )
+        end
+
+      assign(socket, :reveal_timer, timer)
+    end
+
+    defp cancel_reveal_timer(socket) do
+      if socket.assigns.reveal_timer, do: Process.cancel_timer(socket.assigns.reveal_timer)
+      assign(socket, :reveal_timer, nil)
+    end
+
+    defp server_authoritative?(
+           %{physics: true, engine: "3d", show_stage: true, animation: mode, limits: limits},
+           expression
+         )
+         when mode in ["auto", "full"], do: not physically_rollable?(expression, limits)
+
+    defp server_authoritative?(_assigns, _expression), do: true
+
     # Events from an older roll (in flight when a new one started) carry its
     # nonce and are dropped. Hooks that predate the nonce send none.
     defp stale?(socket, params) do
@@ -389,8 +498,8 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
     # Physics-is-truth only works when every die maps 1:1 onto a thrown die
     # with readable, unbiased geometry: no explode/reroll (those need extra or
     # hidden rolls) and only the standard polyhedra.
-    defp physically_rollable?(expression) do
-      case Parser.parse(expression) do
+    defp physically_rollable?(expression, limits) do
+      case Parser.parse(expression, limits) do
         {:ok, ast} -> physical_node?(ast)
         _ -> false
       end
@@ -402,13 +511,18 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
 
     defp physical_node?({:dice, _count, sides, mods}) do
       sides in @physical_sides and
-        not Enum.any?(mods, &(match?({:explode, _}, &1) or match?({:reroll, _, _, _}, &1)))
+        Enum.all?(mods, fn
+          {kind, _} when kind in [:keep_high, :keep_low, :drop_high, :drop_low] -> true
+          _ -> false
+        end)
     end
+
+    defp physical_node?(_), do: false
 
     # Re-evaluates the expression with the landed faces as the dice values, so
     # keep/drop still apply and the total matches the table. The values come
     # from the client, so they must line up exactly with the thrown dice.
-    defp physical_result(%Result{} = pending, values) do
+    defp physical_result(%Result{} = pending, values, limits) do
       sides = for %{kind: :dice, sides: s, rolls: rolls} <- pending.groups, _ <- rolls, do: s
 
       valid? =
@@ -416,7 +530,10 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
           Enum.all?(Enum.zip(values, sides), fn {v, s} -> is_integer(v) and v in 1..s end)
 
       if valid? do
-        DicEx.roll(pending.expression, rng: {Deterministic, values})
+        # The parent may change configuration while the dice are in flight.
+        # Replay against the limits that accepted this roll, never later props
+        # or the parser defaults, and use only the validated physical faces.
+        DicEx.roll(pending.expression, [{:rng, {Deterministic, values}} | limits])
       else
         Logger.warning("[dicEx] ignoring invalid landed values: #{inspect(values, limit: 20)}")
         pending
@@ -438,18 +555,44 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
       push_event(socket, roll_event(socket.assigns.id), payload)
     end
 
+    # Physical faces can change which dice are kept, and an invalid report or
+    # timeout can restore the server's fallback. Commit that final presentation
+    # separately from the animation request; older hooks can ignore this event.
+    defp push_physical_result(%{assigns: %{pending_authoritative: false}} = socket, result) do
+      payload = Result.to_roll_event(result) |> Map.put(:nonce, socket.assigns.roll_nonce)
+      push_event(socket, "dic_ex:result:#{socket.assigns.id}", payload)
+    end
+
+    defp push_physical_result(socket, _result), do: socket
+
+    # LiveView remounts the hook when its engine changes. Replay the pending
+    # result so the new renderer continues this roll with the same nonce.
+    defp replay_after_engine_change(
+           %{assigns: %{rolling: true, pending_result: %Result{} = result}} = socket,
+           previous
+         )
+         when previous != socket.assigns.engine do
+      socket
+      |> assign(:pending_authoritative, true)
+      |> push_roll(result, true, socket.assigns.roll_nonce)
+    end
+
+    defp replay_after_engine_change(socket, _previous), do: socket
+
     # Reveal the pending result exactly once. Guards against the settle event
     # and the fallback timer both firing, and against a stale pending result.
     defp maybe_reveal(socket, nil), do: socket
     defp maybe_reveal(%{assigns: %{rolling: false}} = socket, _result), do: socket
 
     defp maybe_reveal(socket, result) do
+      socket = socket |> cancel_reveal_timer() |> push_physical_result(result)
       notify_host(socket, result)
 
       socket
       |> assign(:result, result)
       |> assign(:rolling, false)
       |> assign(:pending_result, nil)
+      |> assign(:pending_limits, [])
     end
 
     @rolled_msg :dic_ex_rolled
@@ -476,7 +619,7 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
     defp append_die("", die), do: "1" <> die
 
     defp append_die(expr, "d" <> sides = die) do
-      trailing = ~r/(?<![\dA-Za-z])(\d+)d#{sides}$/
+      trailing = ~r/(?<![\dA-Za-z])(\d+)d#{Regex.escape(sides)}$/
 
       case Regex.run(trailing, expr) do
         [_full, count] ->
@@ -486,6 +629,98 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
           expr <> "+1" <> die
       end
     end
+
+    defp choice(value, choices, default), do: if(value in choices, do: value, else: default)
+    defp stage_height(value) when is_integer(value) and value in 120..1200, do: value
+    defp stage_height(_), do: nil
+
+    defp normalize_configuration(opts) do
+      {limits, limits_error} = normalize_limits(Map.get(opts, :limits, []))
+
+      {timeout, timeout_error} =
+        normalize_timeout(Map.get(opts, :reveal_timeout, @reveal_fallback))
+
+      {limits, timeout, limits_error || timeout_error || validate_default(opts)}
+    end
+
+    defp previous_expression_error(%{assigns: %{configuration_error: nil, error: error}}),
+      do: error
+
+    defp previous_expression_error(_socket), do: nil
+
+    # Only changed, valid defaults seed the input; parent re-renders preserve
+    # the player's expression and invalid configuration never reaches HEEx.
+    defp assign_default(socket, %{default: default}, nil) when default != socket.assigns.default,
+      do: socket |> assign(:default, default) |> assign(:expression, default)
+
+    defp assign_default(socket, _opts, _error), do: socket
+
+    defp normalize_limits(limits) do
+      case DicEx.compile("0", limits) do
+        {:ok, _} -> {limits, nil}
+        {:error, reason} -> {[], "invalid limits: #{reason}"}
+      end
+    end
+
+    defp normalize_timeout(value) when is_integer(value) and value in 0..4_294_967_295,
+      do: {value, nil}
+
+    defp normalize_timeout(_),
+      do: {@reveal_fallback, "reveal_timeout must be an integer between 0 and 4294967295"}
+
+    defp validate_default(opts) do
+      case Map.fetch(opts, :default) do
+        :error ->
+          nil
+
+        {:ok, value} when is_binary(value) ->
+          if(String.valid?(value), do: nil, else: "default must be valid UTF-8")
+
+        {:ok, _} ->
+          "default must be a string"
+      end
+    end
+
+    defp normalize_labels(labels) when is_map(labels) do
+      Map.new(@default_labels, fn {key, default} ->
+        value = Map.get(labels, key, Map.get(labels, Atom.to_string(key), default))
+        {key, if(is_binary(value) and String.valid?(value), do: value, else: default)}
+      end)
+    end
+
+    defp normalize_labels(_), do: @default_labels
+
+    defp normalize_quick_dice(dice, limits) when is_list(dice) do
+      dice
+      |> Enum.take(32)
+      |> Enum.map(fn
+        n when is_integer(n) and n > 0 -> "d#{n}"
+        d when is_binary(d) -> if(String.downcase(d) == "df", do: "dF", else: String.downcase(d))
+        _ -> nil
+      end)
+      |> Enum.filter(fn
+        nil -> false
+        d -> Regex.match?(~r/^d(?:[1-9][0-9]*|%|F)$/, d) and valid_expression?(d, limits)
+      end)
+      |> Enum.uniq()
+    end
+
+    defp normalize_quick_dice(_, _limits), do: @quick_dice
+
+    defp normalize_presets(presets, limits) when is_list(presets) do
+      for preset <- Enum.take(presets, 24),
+          is_map(preset),
+          label = Map.get(preset, :label, Map.get(preset, "label")),
+          expression = Map.get(preset, :expression, Map.get(preset, "expression")),
+          is_binary(label) and byte_size(label) in 1..160,
+          is_binary(expression) and valid_expression?(expression, limits),
+          do: %{label: label, expression: expression}
+    end
+
+    defp normalize_presets(_, _limits), do: []
+
+    defp valid_expression?(expression, limits),
+      do: match?({:ok, _}, Parser.parse(expression, limits))
 
     # Flattens the result into a render-friendly list of {value, kept} pills.
     defp breakdown(%Result{groups: groups}) do

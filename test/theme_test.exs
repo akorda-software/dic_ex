@@ -71,7 +71,22 @@ defmodule DicEx.ThemeTest do
     end
 
     test "builtins lists the shipped themes" do
-      assert Theme.builtins() |> Enum.sort() == ["arcane", "dnd", "obsidian"]
+      assert Theme.builtins() |> Enum.sort() == [
+               "arcane",
+               "dnd",
+               "forest",
+               "frost",
+               "neon",
+               "obsidian"
+             ]
+    end
+
+    test "named themes accept safe partial overrides without losing their base" do
+      palette = Theme.resolve(:forest, %{"accent" => "#fff", "bg" => "url(https://example.com)"})
+      assert palette.accent == "#fff"
+      assert palette.bg == Theme.resolve(:forest).bg
+      assert palette.face == Theme.resolve(:forest).face
+      assert Theme.resolve(:frost, nil) == Theme.resolve(:frost)
     end
   end
 end

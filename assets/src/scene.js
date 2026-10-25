@@ -1,9 +1,9 @@
 // The Three.js scene + Rapier physics world that hosts the dice.
 //
 // Flow: dice spawn with a random tumble, fall under gravity, bounce off the
-// floor, and once they're nearly at rest we freeze the body exactly where the
-// physics left it. The hook reads the landed face and the server recomputes the
-// result from those physics values.
+// floor, and once they're nearly at rest we present the authoritative face.
+// Final support and separation keep that presentation on the table; optional
+// physics mode retains its landed orientation and reads the physical face.
 
 import { buildDie } from "./dice_factory.js"
 import { getPalette } from "./pixel_textures.js"
@@ -91,6 +91,8 @@ const TABLE = {
 
 const DICE_RENDER = {
   scale: 0.85,
+  // Circumscribed radius including the cube's corners (sqrt(3) * 0.7).
+  radius: 1.25,
   idle: [
     { sides: 20, value: 20, x: -1.6 },
     { sides: 6, value: 6, x: 0 },
@@ -100,14 +102,15 @@ const DICE_RENDER = {
 
 const THROW = {
   spawnY: 5.6,
-  spawnYStep: 0.75,
+  spawnYSpread: 0.7,
   linearVelocityRange: 5.2,
   angularVelocityRange: 24,
   linearDamping: 0.08,
   angularDamping: 0.045,
-  spreadMax: 2.4,
-  spreadPerDie: 0.4
 }
+
+const FLOOR_Y = TABLE.floor.position[1] + TABLE.floor.halfExtents[1]
+const FLOOR_GAP = 0.002
 
 const COLLIDER = {
   restitution: 0.52,
@@ -144,6 +147,20 @@ export class DiceScene {
   setTheme(theme) {
     this.theme = theme || "obsidian"
     this._applyTableTheme()
+    // Repaint existing dice without resetting their pose or physics state.
+    for (const die of this.dice) {
+      const values = Array.from({ length: die.sides }, (_, i) => i + 1)
+      const rebuilt = buildDie(die.sides, values, this.theme, this.THREE)
+      const materials = Array.isArray(die.mesh.material) ? die.mesh.material : [die.mesh.material]
+      for (const material of materials) {
+        material.map?.dispose()
+        material.dispose()
+      }
+      die.mesh.material = rebuilt.mesh.material
+      rebuilt.mesh.geometry.dispose()
+      this._applyDieStyle(die)
+    }
+    this.renderer?.render(this.scene, this.camera)
   }
 
   _initRenderer(canvas) {
@@ -171,6 +188,7 @@ export class DiceScene {
     // pixel-art backdrop: a subtle gradient fog gives depth without assets
     this.scene.fog = new THREE.Fog(FOG.color, FOG.near, FOG.far)
     this.scene.background = null
+    this._fitCamera()
   }
 
   _initLights() {
@@ -269,6 +287,7 @@ export class DiceScene {
   // --- spawning -------------------------------------------------------------
 
   clear() {
+    this.stop()
     for (const d of this.dice) {
       this._disposeMesh(d.mesh)
       if (d.body) this.world.removeRigidBody(d.body)
@@ -302,10 +321,10 @@ export class DiceScene {
       const built = buildDie(entry.sides, faceValuesBySides(entry.sides), this.theme, THREE)
       const mesh = built.mesh
       mesh.scale.setScalar(DICE_RENDER.scale)
-      mesh.position.set(entry.x, -0.6, 0)
       mesh.quaternion.copy(built.quaternionForValue(entry.value))
+      mesh.position.set(entry.x, FLOOR_Y - this._support(mesh).minY + FLOOR_GAP, 0)
       this.scene.add(mesh)
-      this.dice.push({ mesh, body: null, settled: true, idle: true })
+      this.dice.push({ mesh, sides: entry.sides, body: null, settled: true, idle: true })
     })
   }
 
@@ -315,6 +334,10 @@ export class DiceScene {
     const THREE = this.THREE
     this._expectSettle = true
     this._settleReported = false
+    this._useSettledGrid = false
+    const columns = Math.ceil(Math.sqrt(dice.length))
+    const scale = Math.min(DICE_RENDER.scale,
+      (TABLE.arena - TABLE.wallThickness - 0.2) / (columns * 1.35))
     const faceValuesBySides = (s) => {
       if (s === 100) return Array.from({ length: 10 }, (_, i) => (i + 1) * 10)
       return Array.from({ length: s }, (_, i) => i + 1)
@@ -323,18 +346,22 @@ export class DiceScene {
     dice.forEach((entry, i) => {
       const built = buildDie(entry.sides, faceValuesBySides(entry.sides), this.theme, THREE)
       const mesh = built.mesh
-      mesh.scale.setScalar(DICE_RENDER.scale)
+      mesh.scale.setScalar(scale)
       mesh.castShadow = true
       this.scene.add(mesh)
 
-      const { body: bodyDesc, collider: colliderDesc } = this._makeBody(built, i, dice.length)
+      const home = this._spawnPosition(i, dice.length, scale)
+      const { body: bodyDesc, collider: colliderDesc } = this._makeBody(built, i, dice.length, scale)
       const body = this.world.createRigidBody(bodyDesc)
       this.world.createCollider(colliderDesc, body)
 
       // Physics-truth engine: the die shows whatever face it lands on. We keep
       // the face table + read direction so we can read the landed value back.
-      this.dice.push({
+      const die = {
         mesh,
+        sides: entry.sides,
+        kept: entry.kept !== false,
+        home,
         body,
         settled: false,
         restTime: 0,
@@ -342,24 +369,27 @@ export class DiceScene {
         value: entry.value,
         finalQuaternion: authoritative ? built.quaternionForValue(entry.value) : null,
         readDown: entry.sides === 4
-      })
+      }
+      this._applyDieStyle(die)
+      this.dice.push(die)
     })
     this.start()
   }
 
-  _makeBody(built, index, total) {
+  _makeBody(built, index, total, dieScale = DICE_RENDER.scale) {
     const { Rapier } = this
-    const dieScale = DICE_RENDER.scale
+    const home = this._spawnPosition(index, total, dieScale)
+    const velocityScale = dieScale / DICE_RENDER.scale
 
     // NOTE: in rapier 0.14 setLinvel takes 3 NUMBERS, but setAngvel takes ONE
     // {x,y,z} vector. Passing 3 numbers to setAngvel silently stores
     // {NaN,NaN,NaN} and the first world.step() poisons the whole body.
     const bodyDesc = Rapier.RigidBodyDesc.dynamic()
-      .setTranslation(this._spawnX(index, total), THROW.spawnY + index * THROW.spawnYStep, 0)
+      .setTranslation(home.x, THROW.spawnY + Math.random() * THROW.spawnYSpread, home.z)
       .setLinvel(
-        (Math.random() - 0.5) * THROW.linearVelocityRange,
+        (Math.random() - 0.5) * THROW.linearVelocityRange * velocityScale,
         0,
-        (Math.random() - 0.5) * THROW.linearVelocityRange
+        (Math.random() - 0.5) * THROW.linearVelocityRange * velocityScale
       )
       .setAngvel({
         x: (Math.random() - 0.5) * THROW.angularVelocityRange,
@@ -368,6 +398,7 @@ export class DiceScene {
       })
       .setLinearDamping(THROW.linearDamping)
       .setAngularDamping(THROW.angularDamping)
+      .setCcdEnabled(true)
 
     const colliderDesc = this._colliderFor(built, dieScale)
     return { body: bodyDesc, collider: colliderDesc }
@@ -394,9 +425,50 @@ export class DiceScene {
     return desc
   }
 
-  _spawnX(index, total) {
-    const spread = Math.min(THROW.spreadMax, total * THROW.spreadPerDie)
-    return total <= 1 ? 0 : -spread / 2 + (index / (total - 1)) * spread
+  _spawnPosition(index, total, scale) {
+    const columns = Math.ceil(Math.sqrt(total))
+    const rows = Math.ceil(total / columns)
+    const spacing = (DICE_RENDER.radius * 2 + 0.2) * scale
+    return {
+      x: (index % columns - (columns - 1) / 2) * spacing,
+      z: (Math.floor(index / columns) - (rows - 1) / 2) * spacing
+    }
+  }
+
+  _applyDieStyle(die) {
+    const kept = die.kept !== false
+    die.mesh.userData.kept = kept
+    die.mesh.castShadow = kept
+    const materials = Array.isArray(die.mesh.material) ? die.mesh.material : [die.mesh.material]
+    for (const material of materials) {
+      material.opacity = kept ? 1 : 0.35
+      material.transparent = !kept
+      material.depthWrite = kept
+      material.needsUpdate = true
+    }
+  }
+
+  updateResult(dice) {
+    if (dice.length !== this.dice.length || dice.some((entry, i) =>
+      entry.sides !== this.dice[i].sides || !this.dice[i].faces?.some(face => face.value === entry.value))) return false
+    const landed = this.readLandedValues()
+    this.stop()
+    this._expectSettle = false
+    this._settleReported = true
+    for (let i = 0; i < dice.length; i++) {
+      const die = this.dice[i], entry = dice[i]
+      die.value = entry.value
+      die.kept = entry.kept !== false
+      if (!die.settled || landed[i] !== entry.value) {
+        // Invalid/late physics reports can make the server commit its fallback.
+        // Display that result immediately, retaining a valid floor placement.
+        die.finalQuaternion = die.faces.find(face => face.value === entry.value).upQuaternion.clone()
+        this._lockAtRest(die)
+      }
+      this._applyDieStyle(die)
+    }
+    this.renderer?.render(this.scene, this.camera)
+    return true
   }
 
   // --- simulation -----------------------------------------------------------
@@ -413,10 +485,43 @@ export class DiceScene {
     if (this.camera) {
       this.camera.aspect = w / Math.max(1, h)
       this.camera.updateProjectionMatrix()
+      this._fitCamera()
     }
     if (this.scene && this.camera) {
       this.renderer.render(this.scene, this.camera)
       this.start()
+    }
+  }
+
+  _fitCamera() {
+    if (!(this.camera.aspect > 0) || !Number.isFinite(this.camera.aspect)) return
+    const THREE = this.THREE
+    const target = new THREE.Vector3(...CAMERA.lookAt)
+    const direction = new THREE.Vector3(...CAMERA.position).sub(target).normalize()
+    const up = new THREE.Vector3(0, 1, 0).projectOnPlane(direction).normalize()
+    const tanY = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))
+    const tanX = tanY * this.camera.aspect
+    const edge = TABLE.arena
+    let distance = 0
+    for (const x of [-edge, edge]) {
+      for (const z of [-edge, edge]) {
+        for (const y of [FLOOR_Y, FLOOR_Y + DICE_RENDER.scale * DICE_RENDER.radius * 2]) {
+          const point = new THREE.Vector3(x, y, z).sub(target)
+          const depth = point.dot(direction)
+          distance = Math.max(distance, Math.abs(x) / tanX + depth,
+            Math.abs(point.dot(up)) / tanY + depth)
+        }
+      }
+    }
+    distance *= 1.06
+    this.camera.far = Math.max(CAMERA.far, distance + 30)
+    this.camera.updateProjectionMatrix()
+    this.camera.position.copy(target).addScaledVector(direction, distance)
+    this.camera.lookAt(target)
+    this.camera.updateMatrixWorld(true)
+    if (this.scene?.fog) {
+      this.scene.fog.near = distance * 0.85
+      this.scene.fog.far = distance + 14
     }
   }
 
@@ -459,9 +564,12 @@ export class DiceScene {
   _loop() {
     this._raf = null
     if (this._disposed || document.hidden || !this.canvas.clientWidth || !this.canvas.clientHeight) return
-    const dt = Math.min(this.clock.getDelta(), 1 / 30)
+    const elapsed = this.clock.getDelta()
+    const dt = Math.min(elapsed, PHYSICS.fixedDt * PHYSICS.maxSubsteps)
     this._stepPhysics(dt)
-    this._syncMeshes(dt)
+    // A slow frame must not extend the 4.5-second cap into a multi-second
+    // freeze after the server has already revealed its result.
+    this._syncMeshes(elapsed)
     this.renderer.render(this.scene, this.camera)
     if (this.dice.some(d => !d.settled)) this._raf = requestAnimationFrame(this._loop)
   }
@@ -535,12 +643,63 @@ export class DiceScene {
       d.mesh.quaternion.copy(d.finalQuaternion)
       d.body.setRotation(d.finalQuaternion, false)
     }
+    if (d.mesh.geometry) this._placeAtRest(d)
     // freeze the body so it no longer jitters after the physical roll ends
     d.body.setLinvel({ x: 0, y: 0, z: 0 }, true)
     d.body.setAngvel({ x: 0, y: 0, z: 0 }, true)
     if (typeof d.body.setBodyType === "function") {
       d.body.setBodyType(this.Rapier.RigidBodyType.Fixed, true)
     }
+  }
+
+  _support(mesh) {
+    const vertex = new this.THREE.Vector3()
+    const positions = mesh.geometry.attributes.position
+    let minY = Infinity, radius = 0
+    for (let i = 0; i < positions.count; i++) {
+      vertex.fromBufferAttribute(positions, i).multiply(mesh.scale).applyQuaternion(mesh.quaternion)
+      minY = Math.min(minY, vertex.y)
+      radius = Math.max(radius, Math.hypot(vertex.x, vertex.z))
+    }
+    return { minY, radius }
+  }
+
+  _placeAtRest(die) {
+    const support = this._support(die.mesh)
+    die.radius = support.radius
+    die.supportY = FLOOR_Y - support.minY + FLOOR_GAP
+    const edge = TABLE.arena - TABLE.wallThickness - support.radius - 0.02
+    const position = {
+      x: Math.max(-edge, Math.min(edge, die.mesh.position.x)),
+      z: Math.max(-edge, Math.min(edge, die.mesh.position.z))
+    }
+    const others = this.dice.filter(other => other !== die && other.settled && other.body)
+    const free = point => others.every(other =>
+      Math.hypot(point.x - other.mesh.position.x, point.z - other.mesh.position.z) >=
+        support.radius + other.radius + 0.02)
+
+    if (this._useSettledGrid) {
+      this._setRestPosition(die, die.home)
+    } else if (free(position)) {
+      this._setRestPosition(die, position)
+    } else {
+      const candidates = this.dice.map(other => other.home).filter(Boolean)
+        .sort((a, b) => Math.hypot(a.x - position.x, a.z - position.z) -
+          Math.hypot(b.x - position.x, b.z - position.z))
+      const candidate = candidates.find(free)
+      if (candidate) this._setRestPosition(die, candidate)
+      else {
+        // Dense pools can leave no free gap after individual dice settle.
+        // Their reserved spawn cells always fit, unlike piling dice upward.
+        this._useSettledGrid = true
+        for (const settled of [...others, die]) this._setRestPosition(settled, settled.home)
+      }
+    }
+  }
+
+  _setRestPosition(die, position) {
+    die.mesh.position.set(position.x, die.supportY, position.z)
+    die.body.setTranslation(die.mesh.position, false)
   }
 
   // Read each rolled die's landed value by finding which of its faces is most
@@ -554,16 +713,13 @@ export class DiceScene {
     return this.dice.map((d) => {
       if (d.finalQuaternion) return d.value
       if (!d.faces || d.faces.length === 0) return 1
-      // Resolve the landed face by world-space centroid height (lowest for a
-      // d4, which reads its resting/bottom face). The centroid is winding-
-      // independent, unlike the face normal: the trapezohedron (d10/d100) is
-      // built with inward normals, so a normal-based read picked the OPPOSITE
-      // face. Centroid height reliably picks the face that's actually on top.
+      // Geometry has outward normals. A kite centroid need not lie on its
+      // face-normal axis, so only normals reliably identify the top d10 face.
       const wantMax = !d.readDown
       let best = d.faces[0]
       let bestY = wantMax ? -Infinity : Infinity
       for (const f of d.faces) {
-        wc.copy(f.centroid).applyQuaternion(d.mesh.quaternion)
+        wc.copy(f.normal).applyQuaternion(d.mesh.quaternion)
         const y = wc.y
         if ((wantMax ? y > bestY : y < bestY)) {
           bestY = y

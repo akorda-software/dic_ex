@@ -7,6 +7,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-10-25
+
+### Added
+- `DicEx.stream/2` lazily rolls long sequences without retaining prior results;
+  `roll_dice_e/3` provides a safe, typed programmatic roll API.
+- Dependency-free performance harness in `bench/benchmark.exs`, deterministic
+  input fuzzing, independent probability-oracle tests and a CI check that the
+  core compiles and runs without optional web dependencies.
+- Fate/Fudge dice (`dF`), success/failure pools (`cs>=7cf=1`), per-die clamps
+  (`min3max5`) and conditional explosions (`!>=5`, `!p=6`). Comparators accept
+  zero and negative thresholds. Invalid or non-terminating rules are rejected.
+- `DicEx.Die` for reusable custom face tables: numeric scores, optional labels,
+  duplicate faces and exact integer weights. Custom results use the existing
+  result struct and render in 2D, with labels as captions.
+- `DicEx.compile/2` and `DicEx.Expression` for reusable parsed expressions;
+  `roll_many/3` for batches sharing one RNG stream; `roll_with_state/2` for
+  explicitly continuing a seeded or custom RNG sequence.
+- Stateful custom RNG callbacks (`roll/2`) through `DicEx.RNG.next/2`.
+- `DicEx.Statistics.distribution/2` and `probability/3` for exact, bounded
+  finite-pool odds, including keep/drop, Fate, clamps and success/failure rules.
+- `DicEx.Result.to_json_map/1` converts tuples and atom values to JSON-compatible
+  data while keeping the original `to_map/1` Elixir representation unchanged.
+- `max_rolls` draw budget (default `20_000`) counts base rolls, rerolls and
+  explosions across one expression. `roll_e/2` reports budget exhaustion as an
+  error; existing per-die chain caps remain unchanged.
+- Component options `quick_dice`, `presets`, `theme_overrides`, `size`,
+  `stage_height`, `show_controls`, `show_stage`, `animation` and `class`.
+  Presets are validated server-side and selected by index.
+- `frost`, `forest` and `neon` themes, plus `Theme.resolve/2` for sanitized
+  overrides layered over any existing theme.
+- Reduced-motion preference support, keyboard focus indicators, live result
+  announcements and immediate reveal for hidden stages or disabled animation.
+- Compatibility fixtures pinning the 0.3.0 AST, seeded outcomes, selection
+  precedence, result maps, renderer payloads and public convenience methods.
+
+### Fixed
+- 3D geometry: outward d10 winding without changing its spatial numbering;
+  shared planar UVs, exact face-normal orientation and upright authoritative
+  digits. d4 now uses stable vertex numbering; 6/9 have distinguishing markers.
+- Dice spawn within bounded heights, settle at exact surface support, remain
+  separated and fit narrow/wide viewports. Dense pools scale down instead of
+  spawning arbitrarily high or disappearing outside the camera.
+- Dropped 3D dice are visibly dimmed. Physics-mode commits update the final
+  kept/dropped flags through an additive result event without rerolling.
+- WebGL context loss preserves the current result in the 2D fallback.
+- Physics eligibility and landed-result validation preserve the limits that
+  were configured when the roll started, even after parent updates.
+- Large numeric outcomes carry optional exact display text across JSON so the
+  browser cannot silently round their displayed values.
+- Programmatic count, sides and modifier inputs are validated before expression
+  construction, preventing string values from injecting additional dice.
+- Invalid component configuration is reported without crashing the LiveView or
+  silently discarding requested limits. Superseded/settled rolls cancel their
+  fallback timers; events addressed to another component are ignored.
+- Cryptographic RNG rejection sampling now supports explicitly permitted dice
+  larger than `2^32` sides instead of looping indefinitely.
+- Invalid keyword options, invalid limits and malformed UTF-8 return validation
+  errors; expression length is checked before trimming whitespace.
+- Custom RNG faces are validated against their declared range.
+- Runtime palette changes repaint existing 2D and 3D dice; replaced 3D textures
+  are disposed without resetting die positions.
+- Fate, custom faces and clamped values outside a physical die's range fall back
+  to 2D. Constant-only rolls settle immediately. Legacy events, nonces, callback
+  messages and default authority behaviour are preserved.
+
+### Performance
+- Expression evaluation now accumulates signed groups linearly, avoiding
+  quadratic list copying for long expressions. Dice pools resolve modifier
+  rules once and avoid unnecessary temporary lists and kept-flag passes.
+- Large custom face tables use binary search for weighted bucket selection;
+  small dice retain the lightweight linear path.
+- Exact keep/drop probabilities use combinatorial dynamic programming instead
+  of enumerating every hand. Intermediate state and work budgets remain enforced.
+- 2D face canvases are reused in a bounded per-instance cache, invalidated on
+  palette changes and released on teardown. Hidden tabs suspend frame scheduling.
+
 ## [0.3.0] - 2026-10-04
 
 ### Breaking

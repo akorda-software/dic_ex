@@ -50,9 +50,10 @@ defmodule DicEx.RNG.EntropyTest do
     end
 
     test "is not reproducible across calls (unlike the seeded default)" do
-      # a thousand-pool roll is effectively certain to differ on redraw
-      a = DicEx.roll("100d20", rng: Entropy).total
-      b = DicEx.roll("100d20", rng: Entropy).total
+      # Compare the whole sequence: two independent sums can legitimately
+      # coincide, while 100 identical faces have probability 20^-100.
+      a = DicEx.roll("100d20", rng: Entropy) |> DicEx.Result.kept_values()
+      b = DicEx.roll("100d20", rng: Entropy) |> DicEx.Result.kept_values()
       refute a == b
     end
   end

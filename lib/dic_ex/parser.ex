@@ -7,15 +7,17 @@ defmodule DicEx.Parser do
   #
   #   expr        := ["+" | "-"] term (("+" | "-") term)*
   #   term        := dice | number
-  #   dice        := [count] "d" (sides | "%") modifier*
+  #   dice        := [count] "d" (sides | "%" | "F") modifier*
   #   modifier    := keep_high | keep_low | drop_high | drop_low
-  #                 | explode | reroll
+  #                 | explode | reroll | clamp | count
   #   keep_high   := "kh" number?        # advantage
   #   keep_low    := "kl" number?        # disadvantage
   #   drop_high   := "dh" number?
   #   drop_low    := "dl" number?
-  #   explode     := "!" | "!p"          # penetrate subtracts 1 from chains
+  #   explode     := ("!" | "!p") [op signed_number]
   #   reroll      := ("r" | "ro") [op] number   # "ro" rerolls once
+  #   clamp       := ("min" | "max") signed_number
+  #   count       := ("cs" | "cf") op signed_number
   #   op          := "<" | "<=" | "=" | ">=" | ">"
   #
   # count and sides are positive integers. A bare "d20" means "1d20" and "d%"
@@ -39,14 +41,17 @@ defmodule DicEx.Parser do
 
   # AST nodes:
   #   {:num, integer}
-  #   {:dice, count, sides, [modifier]}
+  #   {:dice, count, sides | :fate, [modifier]}
   #   {:op, :+ | :-, left, right}
   #   {:neg, node}                       # leading "-" on the first term
   #
   # modifier:
   #   {:keep_high, n} | {:keep_low, n} | {:drop_high, n} | {:drop_low, n}
   #   {:explode, :standard | :penetrate}
+  #   {:explode, :standard | :penetrate, comparator, threshold}
   #   {:reroll, :lt|:le|:eq|:ge|:gt, value, :once | :repeat}
+  #   {:min, value} | {:max, value}
+  #   {:success | :failure, comparator, threshold}
 
   @doc """
   Parses a dice expression into an AST, or returns `{:error, message}`.
@@ -54,27 +59,61 @@ defmodule DicEx.Parser do
   Accepts `:max_dice` (total dice across the expression), `:max_sides` and
   `:max_length` (characters) to override `default_limits/0`.
   """
-  def parse(input, opts \\ []) when is_binary(input) do
-    limits = Map.merge(@default_limits, Map.new(Keyword.take(opts, Map.keys(@default_limits))))
-    input = String.trim(input)
+  def parse(input, opts \\ [])
 
-    try do
-      with :ok <- check_length(input, limits),
-           {:ok, tokens} <- tokenize(input),
-           {:ok, ast, rest} <- parse_expr(tokens),
-           :ok <- ensure_consumed(rest),
-           :ok <- validate(ast, limits) do
-        {:ok, ast}
-      end
-    catch
-      {:parse_error, msg} -> {:error, msg}
+  def parse(input, opts) when is_binary(input) and is_list(opts) do
+    with {:ok, limits} <- resolve_limits(opts),
+         :ok <- check_length(input, limits),
+         {:ok, tokens} <- tokenize(String.trim(input)),
+         {:ok, ast, rest} <- parse_expr(tokens),
+         :ok <- ensure_consumed(rest),
+         :ok <- validate(ast, limits) do
+      {:ok, ast}
+    end
+  catch
+    {:parse_error, msg} -> {:error, msg}
+  end
+
+  def parse(input, _opts) when not is_binary(input),
+    do: {:error, "dice expression must be a string"}
+
+  def parse(_input, _opts), do: {:error, "options must be a keyword list"}
+
+  defp resolve_limits(opts) do
+    if Keyword.keyword?(opts) do
+      opts
+      |> Keyword.take(Map.keys(@default_limits))
+      |> Map.new()
+      |> then(&Map.merge(@default_limits, &1))
+      |> validate_limits()
+    else
+      {:error, "options must be a keyword list"}
+    end
+  end
+
+  defp validate_limits(limits) do
+    case Enum.find(limits, fn {_key, value} -> not (is_integer(value) and value > 0) end) do
+      nil -> {:ok, limits}
+      {key, _value} -> {:error, "#{key} must be a positive integer"}
     end
   end
 
   defp check_length(input, %{max_length: max}) do
-    if String.length(input) > max,
-      do: {:error, "expression is too long (max #{max} characters)"},
-      else: :ok
+    cond do
+      # Valid notation is ASCII. Bound bytes before walking an untrusted UTF-8
+      # string, then retain the documented character limit.
+      byte_size(input) > max * 4 ->
+        {:error, "expression is too long (max #{max} characters)"}
+
+      not String.valid?(input) ->
+        {:error, "dice expression must be valid UTF-8"}
+
+      String.length(input) > max ->
+        {:error, "expression is too long (max #{max} characters)"}
+
+      true ->
+        :ok
+    end
   end
 
   defp ensure_consumed([]), do: :ok
@@ -120,6 +159,9 @@ defmodule DicEx.Parser do
     {n, ""} = Integer.parse(digits)
     tokenize(remaining, [], [{:int, n} | acc])
   end
+
+  defp tokenize(<<d, f, rest::binary>>, [], acc) when d in ~c"dD" and f in ~c"fF",
+    do: tokenize(rest, [], [:fate, :d | acc])
 
   defp tokenize(<<c, _::binary>> = rest, [], acc) when c in ?a..?z or c in ?A..?Z do
     {word, remaining} = take_letters(rest)
@@ -167,12 +209,17 @@ defmodule DicEx.Parser do
   defp take_comparator(<<">", rest::binary>>), do: {">", rest}
 
   defp keyword_token("d"), do: {:ok, :d}
+  defp keyword_token("f"), do: {:ok, :fate}
   defp keyword_token("kh"), do: {:ok, :kh}
   defp keyword_token("kl"), do: {:ok, :kl}
   defp keyword_token("dh"), do: {:ok, :dh}
   defp keyword_token("dl"), do: {:ok, :dl}
   defp keyword_token("ro"), do: {:ok, :reroll_once}
   defp keyword_token("r"), do: {:ok, :reroll}
+  defp keyword_token("min"), do: {:ok, :min}
+  defp keyword_token("max"), do: {:ok, :max}
+  defp keyword_token("cs"), do: {:ok, :success}
+  defp keyword_token("cf"), do: {:ok, :failure}
   defp keyword_token(_), do: :error
 
   defp op_token(?+), do: :add
@@ -235,6 +282,13 @@ defmodule DicEx.Parser do
 
   defp parse_dice([:d, :percent | rest]), do: parse_dice([:d, {:int, 100} | rest])
 
+  defp parse_dice([{:int, count}, :d, :fate | rest]) when count > 0 do
+    {mods, rest} = parse_modifiers(rest, [])
+    {:ok, {:dice, count, :fate, mods}, rest}
+  end
+
+  defp parse_dice([:d, :fate | rest]), do: parse_dice([{:int, 1}, :d, :fate | rest])
+
   defp parse_dice([{:int, count}, :d, {:int, sides} | rest]) when count > 0 and sides > 0 do
     {mods, rest} = parse_modifiers(rest, [])
     {:ok, {:dice, count, sides, mods}, rest}
@@ -250,6 +304,12 @@ defmodule DicEx.Parser do
   end
 
   defp parse_dice(_), do: {:error, "malformed dice pool"}
+
+  defp parse_modifiers([{:explode, mode}, {:cmp, op} | rest], acc)
+       when mode in [:standard, :penetrate] do
+    {value, rest} = signed_number(rest, "explode needs a threshold value")
+    parse_modifiers(rest, [{:explode, mode, op, value} | acc])
+  end
 
   defp parse_modifiers([{:explode, mode} | rest], acc)
        when mode in [:standard, :penetrate] do
@@ -272,9 +332,35 @@ defmodule DicEx.Parser do
     parse_reroll(rest, reroll_kind, acc)
   end
 
+  defp parse_modifiers([kind | rest], acc) when kind in [:min, :max] do
+    reject_duplicate(acc, kind)
+    {value, rest} = signed_number(rest, "#{kind} needs a value")
+    parse_modifiers(rest, [{kind, value} | acc])
+  end
+
+  defp parse_modifiers([kind, {:cmp, op} | rest], acc) when kind in [:success, :failure] do
+    reject_duplicate(acc, kind)
+    {value, rest} = signed_number(rest, "#{kind} needs a threshold value")
+    parse_modifiers(rest, [{kind, op, value} | acc])
+  end
+
+  defp parse_modifiers([kind | _rest], _acc) when kind in [:success, :failure],
+    do: throw({:parse_error, "#{kind} needs a comparator and threshold value"})
+
   defp parse_modifiers(rest, acc), do: {Enum.reverse(acc), rest}
 
-  defp parse_reroll([{:cmp, op}, {:int, v} | rest], kind, acc) when v > 0 do
+  defp reject_duplicate(acc, kind) do
+    if Enum.any?(acc, &(elem(&1, 0) == kind)),
+      do: throw({:parse_error, "only one #{kind} modifier is allowed per dice pool"})
+  end
+
+  defp signed_number([:sub, {:int, value} | rest], _error), do: {-value, rest}
+  defp signed_number([:add, {:int, value} | rest], _error), do: {value, rest}
+  defp signed_number([{:int, value} | rest], _error), do: {value, rest}
+  defp signed_number(_rest, error), do: throw({:parse_error, error})
+
+  defp parse_reroll([{:cmp, op} | rest], kind, acc) do
+    {v, rest} = signed_number(rest, "reroll needs a threshold value")
     mode = if kind == :reroll_once, do: :once, else: :repeat
     parse_modifiers(rest, [{:reroll, op, v, mode} | acc])
   end
@@ -315,14 +401,20 @@ defmodule DicEx.Parser do
 
   defp validate_node({:dice, count, sides, mods}, limits, total) do
     cond do
-      sides > limits.max_sides ->
+      side_count(sides) > limits.max_sides ->
         {:error, "dice cannot have more than #{limits.max_sides} sides"}
 
       sides == 1 and Enum.any?(mods, &match?({:explode, _}, &1)) ->
         {:error, "a d1 cannot explode"}
 
       rerolls_every_face?(mods, sides) ->
-        {:error, "reroll condition matches every face of a d#{sides}"}
+        {:error, "reroll condition matches every face of a d#{die_name(sides)}"}
+
+      explodes_every_face?(mods, sides) ->
+        {:error, "explode condition matches every face of a d#{die_name(sides)}"}
+
+      contradictory_bounds?(mods) ->
+        {:error, "minimum cannot exceed maximum"}
 
       true ->
         {:ok, total + count}
@@ -332,10 +424,35 @@ defmodule DicEx.Parser do
   # Only the repeating form can loop forever; `ro` always stops after one go.
   defp rerolls_every_face?(mods, sides) do
     Enum.any?(mods, fn
-      {:reroll, op, v, :repeat} -> Enum.all?(1..sides, &compare(&1, op, v))
+      {:reroll, op, v, :repeat} -> matches_every_face?(sides, op, v)
       _ -> false
     end)
   end
+
+  defp explodes_every_face?(mods, sides) do
+    Enum.any?(mods, fn
+      {:explode, _mode, op, value} -> matches_every_face?(sides, op, value)
+      _ -> false
+    end)
+  end
+
+  defp matches_every_face?(sides, op, value) do
+    {low, high} = face_bounds(sides)
+    compare(low, op, value) and compare(high, op, value)
+  end
+
+  defp contradictory_bounds?(mods) do
+    minimum = List.keyfind(mods, :min, 0)
+    maximum = List.keyfind(mods, :max, 0)
+    minimum != nil and maximum != nil and elem(minimum, 1) > elem(maximum, 1)
+  end
+
+  defp face_bounds(:fate), do: {-1, 1}
+  defp face_bounds(sides), do: {1, sides}
+  defp side_count(:fate), do: 3
+  defp side_count(sides), do: sides
+  defp die_name(:fate), do: "F"
+  defp die_name(sides), do: sides
 
   @doc false
   def compare(v, :lt, t), do: v < t
