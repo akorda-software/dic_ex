@@ -60,7 +60,7 @@ Add `dic_ex` to your `mix.exs`:
 ```elixir
 defp deps do
   [
-    {:dic_ex, "~> 0.4"}
+    {:dic_ex, "~> 0.5"}
   ]
 end
 ```
@@ -73,7 +73,7 @@ mix deps.get
 
 ### Upgrading from 0.3
 
-Update your dependency to `{:dic_ex, "~> 0.4"}` and run:
+Update your dependency to `{:dic_ex, "~> 0.5"}` and run:
 
 ```bash
 mix deps.update dic_ex
@@ -88,7 +88,7 @@ and host notification messages remain supported.
 
 > **Try it in a Livebook** with no project at all — the core needs no Phoenix:
 > ```elixir
-> Mix.install([{:dic_ex, "~> 0.4"}])
+> Mix.install([{:dic_ex, "~> 0.5"}])
 > DicEx.roll("2d20kh1 + 5")
 > ```
 

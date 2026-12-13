@@ -19,11 +19,11 @@ const RENDERER = {
 }
 
 const CAMERA = {
-  fov: 42,
+  fov: 40,
   near: 0.1,
   far: 100,
-  position: [0, 9.4, 8.2],
-  lookAt: [0, -1.2, -0.6]
+  position: [0, 10.4, 6.4],
+  lookAt: [0, -1.2, -0.25]
 }
 
 const FOG = {
@@ -65,14 +65,14 @@ const TABLE = {
     halfExtents: [40, 5, 40],
     position: [0, -6.2, 0] // top surface y = -1.2
   },
-  // Visible platform is 14x14, but the physical arena is inset so dice cannot
+  // Visible platform is 12x12, but the physical arena is inset so dice cannot
   // settle at front/side edges where the perspective camera cuts them off.
-  arena: 5.4,
+  arena: 4.6,
   wallThickness: 0.5,
   wallHeight: 9,
   wallY: 3.5,
   platform: {
-    size: 14,
+    size: 12,
     height: 0.4,
     y: -1.4,
     color: 0x241a38,
@@ -80,8 +80,8 @@ const TABLE = {
     metalness: 0
   },
   grid: {
-    size: 14,
-    divisions: 14,
+    size: 12,
+    divisions: 12,
     y: -1.19,
     centerColor: 0xb08a3e,
     gridColor: 0x3b2a63,
@@ -90,20 +90,21 @@ const TABLE = {
 }
 
 const DICE_RENDER = {
-  scale: 0.85,
+  scale: 1.35,
+  idleScale: 1.05,
   // Circumscribed radius including the cube's corners (sqrt(3) * 0.7).
   radius: 1.25,
   idle: [
-    { sides: 20, value: 20, x: -1.6 },
+    { sides: 20, value: 20, x: -2.2 },
     { sides: 6, value: 6, x: 0 },
-    { sides: 8, value: 8, x: 1.6 }
+    { sides: 8, value: 8, x: 2.2 }
   ]
 }
 
 const THROW = {
   spawnY: 5.6,
   spawnYSpread: 0.7,
-  linearVelocityRange: 5.2,
+  linearVelocityRange: 4.4,
   angularVelocityRange: 24,
   linearDamping: 0.08,
   angularDamping: 0.045,
@@ -320,7 +321,7 @@ export class DiceScene {
     DICE_RENDER.idle.forEach((entry) => {
       const built = buildDie(entry.sides, faceValuesBySides(entry.sides), this.theme, THREE)
       const mesh = built.mesh
-      mesh.scale.setScalar(DICE_RENDER.scale)
+      mesh.scale.setScalar(DICE_RENDER.idleScale)
       mesh.quaternion.copy(built.quaternionForValue(entry.value))
       mesh.position.set(entry.x, FLOOR_Y - this._support(mesh).minY + FLOOR_GAP, 0)
       this.scene.add(mesh)
@@ -501,7 +502,7 @@ export class DiceScene {
     const up = new THREE.Vector3(0, 1, 0).projectOnPlane(direction).normalize()
     const tanY = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))
     const tanX = tanY * this.camera.aspect
-    const edge = TABLE.arena
+    const edge = TABLE.arena - TABLE.wallThickness
     let distance = 0
     for (const x of [-edge, edge]) {
       for (const z of [-edge, edge]) {
@@ -513,15 +514,15 @@ export class DiceScene {
         }
       }
     }
-    distance *= 1.06
+    distance *= 1.04
     this.camera.far = Math.max(CAMERA.far, distance + 30)
     this.camera.updateProjectionMatrix()
     this.camera.position.copy(target).addScaledVector(direction, distance)
     this.camera.lookAt(target)
     this.camera.updateMatrixWorld(true)
     if (this.scene?.fog) {
-      this.scene.fog.near = distance * 0.85
-      this.scene.fog.far = distance + 14
+      this.scene.fog.near = distance + 4
+      this.scene.fog.far = distance + 22
     }
   }
 
