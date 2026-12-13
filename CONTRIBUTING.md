@@ -84,13 +84,15 @@ node assets/build.mjs --watch    # or: pnpm --dir assets watch  →  fast rebuil
 
 Gotchas:
 
-- **Rendering checks:** `pnpm --dir assets test` covers lifecycle, geometry and
-  real Rapier simulations. For actual WebGL/Canvas rendering, install Chromium
-  with `pnpm --dir assets exec playwright install chromium`, then run
-  `pnpm --dir assets test:browser`. CI runs both suites. A local Chrome can be
+- **Rendering checks:** Install Chromium with
+  `pnpm --dir assets exec playwright install chromium`, then run
+  `mix dic_ex.test_assets` for lifecycle, geometry, Rapier, WebGL and Canvas2D.
+  CI runs `pnpm --dir assets test` and `pnpm --dir assets test:browser`
+  as separate steps. A local Chrome can be
   selected with `DIC_EX_CHROME=/path/to/chrome`.
-- **Visual review:** `pnpm --dir assets test:visual` writes a mixed-pool screenshot
-  and an atlas of every face for d4/d6/d8/d10/d12/d20 to `/tmp/dic_ex_browser`.
+- **Visual review:** `pnpm --dir assets test:visual` writes both manual cups,
+  their settled pools, a mixed pool and an atlas of every face for
+  d4/d6/d8/d10/d12/d20 to `/tmp/dic_ex_browser`.
   Override the output directory with `DIC_EX_SCREENSHOTS`. Screenshots come from
   Chromium with real WebGL and software rendering; the fixtures exercise the
   actual hook/Three.js/Rapier code, not a full host LiveView application.
@@ -104,7 +106,7 @@ Gotchas:
   esbuild entry point is `assets/src/index.js` (sets `window.DicExHooks`).
 - **~2.7 MB is expected** for `dic_ex.min.js`: Rapier's WASM is inlined as
   base64 so consumers serve a single file. 2D-only apps use
-  `dic_ex_2d.min.js` (entry `assets/src/index_2d.js`, a few KB).
+  `dic_ex_2d.min.js` (entry `assets/src/index_2d.js`, about 23 KiB).
 - **Package manager fallback is pnpm → bun → npm** (the build task auto-installs
   on first run). The project standard is **pnpm** (`assets/pnpm-lock.yaml`).
 

@@ -4,17 +4,15 @@
 // and pushes "dic_ex:settled" back once every die stops so the LiveComponent
 // reveals the authoritative Elixir result in sync.
 //
-// The visible "roll" is pure theatre: faces flip through random values with an
-// ease-out cadence (fast, then slowing) and land exactly on the value Elixir
-// already decided. The randomness you see is cosmetic; the truth is the server
-// roll — identical to how the 3D engine treats the tumbling dice.
+// Both automatic flips and the interactive cup land on the host's values.
 
-import { drawDieFaceCanvas } from "./pixel_textures.js"
+import { drawDieFaceCanvas, FACE_PX } from "./pixel_textures.js"
 import { animationMode, readPalette } from "./preferences.js"
+import { CanvasCup, trayLayout } from "./cup_2d.js"
+import { cupControls } from "./cup_controls.js"
 
 const TUMBLE_MS = 1500 // total spin; tuned to feel like the 3D physical settle
-const FACE_PX = 64 // matches pixel_textures FACE_PX; upscaled via CSS
-const FACE_CACHE_LIMIT = 128 // at most 2 MiB of RGBA face pixels per hook
+const FACE_CACHE_LIMIT = 64 // at most 16 MiB of RGBA face pixels per hook
 
 function diceOf(payload) {
   const dice = []
@@ -39,8 +37,14 @@ const DiceRoller2DHook = {
   },
 
   updated() {
+    this._controls?.sync()
     this._syncPalette()
-    if (this._tumble && (animationMode(this.el) === "none" || this.el.dataset.showStage === "false")) {
+    const mode = animationMode(this.el)
+    if (this._cup) {
+      this._cup.reduced = mode === "reduced"
+      if (this._cup.reduced) this._cup.awake = 0
+    }
+    if ((this._tumble || this._cup) && (mode === "none" || this.el.dataset.showStage === "false")) {
       // Complete the current reveal now, without leaving its scheduled frame
       // alive to run against the cleared tumble state afterwards.
       if (this._raf) cancelAnimationFrame(this._raf)
@@ -51,6 +55,7 @@ const DiceRoller2DHook = {
 
   destroyed() {
     this._destroyed = true
+    this._ro?.disconnect()
     this._stopTumble()
     this._clearFaceCache()
     this._clearStage()
@@ -77,6 +82,13 @@ const DiceRoller2DHook = {
       } else this._scheduleFrame()
     }
     document.addEventListener("visibilitychange", this._visibilityHandler)
+    if (typeof ResizeObserver !== "undefined") {
+      this._ro = new ResizeObserver(() => {
+        this._cup?.resize()
+        this._layoutTiles()
+      })
+      this._ro.observe(this._stage)
+    }
     this._spawnIdle()
   },
 
@@ -96,6 +108,7 @@ const DiceRoller2DHook = {
     if (this._destroyed) return
     this._theme = theme || "obsidian"
     this._clearFaceCache()
+    this._cup?.draw()
     for (const wrap of this._stage?.querySelectorAll("[data-dicex-die]") || []) {
       const canvas = wrap.querySelector("canvas")
       if (canvas) this._paint(canvas, canvas._dicexValue, canvas._dicexSides)
@@ -111,6 +124,17 @@ const DiceRoller2DHook = {
       { sides: 8, value: 8 }
     ]
     for (const entry of layout) this._makeDie(entry.sides, entry.value, true)
+    this._layoutTiles()
+  },
+
+  _layoutTiles() {
+    if (!this._stage?.clientWidth || !this._stage.clientHeight) return
+    const tiles = this._stage.querySelectorAll("[data-dicex-die]")
+    if (!tiles.length) return
+    const labels = this._stage.querySelector("[data-dicex-die][data-label]")
+    const { size, gap } = trayLayout(this._stage.clientWidth, this._stage.clientHeight, tiles.length)
+    this._stage.style.setProperty("--dicex-die-size", `${labels ? Math.max(32, size - 18) : size}px`)
+    this._stage.style.setProperty("--dicex-die-gap", `${gap}px`)
   },
 
   _clearStage() {
@@ -156,17 +180,18 @@ const DiceRoller2DHook = {
     canvas._dicexSides = sides
     // Each die is drawn as its real silhouette (triangle / diamond / hexagon…)
     // so a mixed pool reads as different polyhedrals, not identical tiles.
-    // A 64px bitmap cannot show an arbitrary-precision integer legibly.
+    // A small tile cannot show an arbitrary-precision integer legibly.
     // Its exact decimal text lives in the tile caption instead of clipping.
-    const face = this._cachedFace(String(value).length > 10 ? "" : value, sides)
+    const face = this._cachedFace(value, sides)
     const ctx = canvas.getContext("2d")
-    ctx.imageSmoothingEnabled = false
+    ctx.imageSmoothingEnabled = true
     ctx.clearRect(0, 0, FACE_PX, FACE_PX)
     ctx.drawImage(face, 0, 0)
   },
 
   _cachedFace(value, sides) {
     this._faceCache ||= new Map()
+    if (String(value).length > 10) value = ""
     const key = `${sides}:${value}`
     const cached = this._faceCache.get(key)
     if (cached) {
@@ -207,8 +232,10 @@ const DiceRoller2DHook = {
     this._clearStage()
     this._nonce = payload.nonce
     for (const entry of diceOf(payload)) {
-      this._makeDie(entry.sides, entry.displayValue, entry.kept, entry.label)
+      const { wrap } = this._makeDie(entry.sides, entry.displayValue, entry.kept, entry.label)
+      wrap.classList.add("dicex-resting")
     }
+    this._layoutTiles()
   },
 
   _result(payload) {
@@ -228,8 +255,24 @@ const DiceRoller2DHook = {
     const mode = animationMode(this.el)
     this._tumbleDuration = mode === "reduced" ? 180 : TUMBLE_MS
     if (mode === "none" || this.el.dataset.showStage === "false" || dice.length === 0) {
-      for (const entry of dice) this._makeDie(entry.sides, entry.displayValue, entry.kept, entry.label)
+      this._display(payload)
       this.pushEventTo(this.el, `dic_ex:settled:${this._id}`, { nonce: this._nonce })
+      return
+    }
+
+    if (payload.roll_mode === "manual") {
+      this._cupPayload = payload
+      this._cup = new CanvasCup(this._stage, dice, (value, sides) => this._cachedFace(value, sides),
+        entry => this._randomFace(entry.sides, entry.displayValue), mode === "reduced")
+      this._controls = cupControls(this.el, this._stage, payload,
+        motion => {
+          this._cup.move(motion)
+          this._scheduleFrame()
+        },
+        gesture => {
+          this._cup.release(gesture)
+          this._scheduleFrame()
+        })
       return
     }
 
@@ -248,12 +291,21 @@ const DiceRoller2DHook = {
     })
 
     this._tumbleStart = performance.now()
+    this._layoutTiles()
     this._scheduleFrame()
   },
 
   _tick(now) {
     this._raf = null
-    if (this._destroyed || !this._tumble || (document.hidden && now !== Infinity)) return
+    if (this._destroyed || (document.hidden && now !== Infinity)) return
+    if (this._cup) {
+      if (this._cup.tick(now)) {
+        this._display(this._cupPayload)
+        this.pushEventTo(this.el, `dic_ex:settled:${this._id}`, { nonce: this._nonce })
+      } else this._scheduleFrame()
+      return
+    }
+    if (!this._tumble) return
     const t = Math.min(1, (now - this._tumbleStart) / this._tumbleDuration)
     const settled = t >= 1
 
@@ -283,12 +335,18 @@ const DiceRoller2DHook = {
   },
 
   _scheduleFrame() {
-    if (!this._destroyed && this._tumble && !this._raf && !document.hidden) {
+    const animating = this._tumble || this._cup?.released || this._cup?.awake > 0
+    if (!this._destroyed && animating && !this._raf && !document.hidden) {
       this._raf = requestAnimationFrame(this._boundTick)
     }
   },
 
   _stopTumble() {
+    this._controls?.destroy()
+    this._controls = null
+    this._cup?.dispose()
+    this._cup = null
+    this._cupPayload = null
     if (this._raf) cancelAnimationFrame(this._raf)
     this._raf = null
     this._tumble = null

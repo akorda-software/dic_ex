@@ -2,7 +2,7 @@
   "name": "dic_ex-assets",
   "version": "0.1.0",
   "private": true,
-  "description": "Pixel-art 3D dice visualization assets for the dicEx Elixir package",
+  "description": "Interactive 2D and 3D tabletop dice for the dicEx Elixir package",
   "type": "module",
   "scripts": {
     "build": "node build.mjs",

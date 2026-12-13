@@ -1,12 +1,12 @@
 defmodule DicEx.MixProject do
   use Mix.Project
 
-  @version "0.5.0"
+  @version "0.5.1"
   @source_url "https://github.com/akorda-software/dic_ex"
   @description """
-  Pixel-art 3D dice roller for Phoenix LiveView. Authoritative rolls in Elixir
+  Tabletop dice roller for Phoenix LiveView. Authoritative rolls in Elixir
   (D&D-style notation: NdS, advantage/disadvantage, drop/keep, explode) with an
-  optional Three.js + Rapier physics visualization.
+  optional interactive dice cup in 2D or 3D (Three.js + Rapier).
   """
 
   def project do

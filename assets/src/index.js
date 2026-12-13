@@ -1,8 +1,8 @@
 // Entry point. Bundling this file produces priv/static/dic_ex.min.js which
 // exposes the LiveView hooks as named exports on `window.DicExHooks`.
 //
-// Two render engines share the same Elixir contract (dic_ex:roll ->
-// dic_ex:settled). Pick one per component via the `:engine` option
+// Both hooks accept dic_ex:roll, with optional roll_mode: "manual".
+// They report landed (3D) or settled (2D). Pick one via the `:engine` option
 // ("3d" | "2d"); the LiveComponent mounts the matching hook name.
 //
 // In your app.js:
@@ -10,7 +10,7 @@
 //   // or, using the prebuilt bundle:
 //   const hooks = {
 //     DiceRoller:   window.DicExHooks.DiceRoller,    // 3D (Three.js + Rapier)
-//     DiceRoller2D: window.DicExHooks.DiceRoller2D   // 2D (canvas, no physics)
+//     DiceRoller2D: window.DicExHooks.DiceRoller2D   // 2D (canvas)
 //   }
 
 import DiceRollerHook from "./hook.js"

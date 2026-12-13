@@ -1,3 +1,4 @@
+import { stubContext } from "./canvas_stub.mjs"
 import test from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
@@ -15,7 +16,7 @@ globalThis.cancelAnimationFrame = id => frames.delete(id)
 globalThis.setTimeout = fn => { const id = next++; timers.set(id, fn); return id }
 globalThis.clearTimeout = id => timers.delete(id)
 
-const context = new Proxy({}, { get: (_, key) => key === "canvas" ? {} : () => {} })
+const context = stubContext()
 function element() {
   const node = { dataset: {}, style: {}, children: [], classList: { add() {} },
     appendChild(child) { this.children.push(child) },
@@ -56,7 +57,7 @@ test("repeated 2D face paints allocate once per distinct face and keep the cache
     assert.equal(canvases, 6) // previously one new source canvas for each of 12,000 paints
     const oldFace = hook._faceCache.values().next().value
     for (let face = 0; face < 300; face++) hook._paint(targets[0], face, "custom")
-    assert.equal(hook._faceCache.size, 128)
+    assert.equal(hook._faceCache.size, 64)
     assert.equal(oldFace.width, 0)
     assert.equal(oldFace.height, 0)
     const cached = [...hook._faceCache.values()]
@@ -75,7 +76,7 @@ test("face caches belong to their hook and are invalidated when its palette chan
   assert.notEqual(a, b)
   first._setTheme("neon")
   assert.equal(a.width, 0)
-  assert.equal(b.width, 64)
+  assert.equal(b.width, 256)
   assert.notEqual(first._cachedFace(6, 6), a)
   first.destroyed()
   second.destroyed()
@@ -180,7 +181,7 @@ test("unsupported geometry rolls once in 2D with the exact value, then 3D resume
   hook._scene = { dispose() { disposed++ }, clear() { cleared++ }, stop() {}, resize() {},
     spawnRoll(dice, options) { spawned.push({ dice, options }) } }
   hook.el.dataset.error = "old"
-  hook._roll({ authoritative: true, nonce: 4, groups: [{ sides: 100, rolls: [{ value: 17 }] }] })
+  hook._roll({ authoritative: true, nonce: 4, groups: [{ sides: 30, rolls: [{ value: 17 }] }] })
   assert.equal(disposed, 0)
   assert.equal(cleared, 1)
   assert.equal(canvas.style.display, "none")
@@ -275,7 +276,7 @@ test("reduced motion shows final faces immediately and settles after a brief sta
 test("disabling animation during a roll cancels its frame and settles exactly once", () => {
   const { hook, stage, events } = host()
   hook._roll({ authoritative: true, nonce: "motion-change",
-    groups: [{ sides: 100, rolls: [{ value: 17 }] }] })
+    groups: [{ sides: 30, rolls: [{ value: 17 }] }] })
   assert.equal(frames.size, 1)
   const lateFrame = frames.values().next().value
 

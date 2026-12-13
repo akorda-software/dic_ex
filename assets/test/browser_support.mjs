@@ -13,9 +13,10 @@ export async function startBrowser() {
     try {
       if (request.url === "/fixture.js") {
         response.setHeader("content-type", "text/javascript"); response.end(built.outputFiles[0].contents)
-      } else if (request.url === "/bundle.js") {
+      } else if (request.url === "/bundle.js" || request.url === "/standalone.js") {
         response.setHeader("content-type", "text/javascript")
-        response.end(await readFile(resolve(assets, "../priv/static/dic_ex.min.js")))
+        const file = request.url === "/standalone.js" ? "dic_ex_2d.min.js" : "dic_ex.min.js"
+        response.end(await readFile(resolve(assets, "../priv/static", file)))
       } else if (request.url === "/style.css") {
         response.setHeader("content-type", "text/css")
         response.end(await readFile(resolve(assets, "../priv/static/dic_ex.css")))
@@ -23,7 +24,8 @@ export async function startBrowser() {
         response.writeHead(204); response.end()
       } else {
         response.setHeader("content-type", "text/html")
-        response.end('<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/style.css"><style>body{margin:0;background:#eee}</style><script src="/bundle.js"></script><script src="/fixture.js"></script>')
+        const bundle = request.url === "/standalone" ? "standalone" : "bundle"
+        response.end(`<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/style.css"><style>body{margin:0;background:#eee}</style><script src="/${bundle}.js"></script><script src="/fixture.js"></script>`)
       }
     } catch (error) { response.writeHead(500); response.end(error.message) }
   })

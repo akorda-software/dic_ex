@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-13
+
+### Added
+- Interactive cups for both LiveView hooks and `DicExWeb.DiceRoller`. Set
+  `roll_mode: "manual"` to shake, tip, flick or release via button or keyboard.
+  The optional `manual_timeout_ms` defaults to 30 seconds. Set it to zero or
+  `nil` for player-controlled release. Localize `cup_hint` and `release_label`.
+- A hollow kinematic Rapier cup with a temporary lid for 3D throws, and a
+  standalone canvas cup with inertia, collisions and bouncing dice in 2D.
+  Shake in either direction and release or drag to the bottom edge to pour.
+  A button or keyboard throw also gives the dice a randomized tumble.
+  Manual 3D supports physical results as well as server-supplied values.
+- Renderer capabilities `manual_3d`, `manual_2d` and `d4_bottom_read`.
+
+### Changed
+- Automatic server-authoritative 3D throws predict the landing faces with
+  Rapier and orient the markings from the first frame. The dice stop without
+  a final turn. A percentile pair reports one d100 value to the host.
+- Dice use 256 px faces, engraved vector numbers, polygonal bevels and clear
+  6/9 underlines. The 3D renderer shares textures across equal shapes, softens
+  shadows, antialiases edges and frames the landed dice.
+- Read the d4 along the three resting edges. Each edge is labelled with the
+  value of the neighbouring face on the table.
+- `mix dic_ex.test_assets` now runs the Playwright browser checks alongside
+  geometry, lifecycle and physics tests.
+
+### Fixed
+- Hook-only trays shrink to fit short dialogs when the host reveals results,
+  keeping the landed dice in view.
+
 ## [0.5.0] - 2026-12-13
 
 ### Changed

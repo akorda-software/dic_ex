@@ -1,7 +1,7 @@
 if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
   defmodule DicExWeb.DiceRoller do
     @moduledoc """
-    A self-contained LiveComponent that renders the pixel-art 3D dice roller.
+    A self-contained LiveComponent that renders an interactive tabletop dice roller.
 
     Drop it into any LiveView (inline or as a modal) and it manages its own state:
     the current expression, the quick dice tray, and the last roll result. The 3D
@@ -24,8 +24,12 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
         changes, so parent re-renders never wipe what the player typed.
       * `theme` — `"obsidian"` (default), `"arcane"` or `"dnd"`, or a custom
         palette map (see `DicEx.Theme`).
-      * `engine` — `"3d"` (default; Three.js + Rapier physics) or `"2d"` (canvas,
-        no physics: the die tumbles in 2D and lands on the authoritative value).
+      * `engine` — `"3d"` (default, Three.js + Rapier) or `"2d"` (canvas).
+      * `roll_mode` — `"auto"` (default) or `"manual"` for a cup that the player
+        can shake, tip or release by click, Space or Enter in either engine.
+      * `manual_timeout_ms` — release the cup after this many milliseconds
+        (default `30_000`). With `0` or `nil`, wait for the player indefinitely
+        unless you supply an explicit server `reveal_timeout`.
       * `physics` — `false` (default) or `true`. By default the server's roll is
         always the result: the 3D dice tumble physically and settle on the
         faces Elixir chose. With `physics={true}` the 3D engine becomes
@@ -40,7 +44,8 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
         (`:max_dice`, `:max_sides`, `:max_length`, `:max_rolls`). A pending
         physics roll retains the limits under which it was accepted.
       * `labels` — map overriding the UI strings: `:add`, `:clear`, `:roll`,
-        `:rolling`, `:placeholder`, `:input`. Defaults are English.
+        `:rolling`, `:placeholder`, `:input`, `:cup_hint`, `:release_label`
+        (or `:release`). Defaults are English.
       * `quick_dice` — tray dice as integers or strings (`[6, 20, "d%", "dF"]`).
         Defaults to the classic six polyhedra; `[]` hides the tray.
       * `presets` — up to 24 `%{label: "Attack", expression: "2d20kh1+5"}`
@@ -56,6 +61,7 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
       * `class` — additional CSS class for the component root.
       * `reveal_timeout` — milliseconds before the result is revealed even if the
         dice never report settling (default `6000`, integer `0..4_294_967_295`).
+        A positive manual wait is added to this time.
       * `on_roll` — a `pid`, registered name, `{name, node}`, `{:global, name}`
         or `{:via, module, name}` to notify of every roll via `send/2` with
         `{:dic_ex_rolled, %{result: result, component: id}}`.
@@ -93,13 +99,17 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
       roll: "Roll",
       rolling: "rolling…",
       placeholder: "1d4+2d6, 2d20kh1+5, 8d6! ...",
-      input: "Dice expression"
+      input: "Dice expression",
+      cup_hint: "Shake and tip to roll",
+      release_label: "Release dice"
     }
 
     # Fallback only: if the dice never report settling (scene failed to init,
     # tab was backgrounded, ...) reveal anyway after a generous timeout. The
     # "dic_ex:settled"/"dic_ex:landed" events are the primary, in-sync paths.
     @reveal_fallback 6000
+    @manual_timeout 30_000
+    @max_timeout 4_294_967_295
 
     # The LiveView hook name is what actually swaps the render engine. Both
     # hooks speak the same dic_ex:roll / dic_ex:settled contract, so the rest of
@@ -138,14 +148,16 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
         data-size={@size}
         data-animation={@animation}
         data-show-stage={to_string(@show_stage)}
-        aria-busy={to_string(@rolling)}
+        data-roll-mode={@roll_mode}
+        data-cup-hint={@labels.cup_hint}
+        data-release-label={@labels.release_label}
+        aria-busy={to_string(@rolling and @roll_mode != "manual")}
       >
         <div
           class="dicex-stage"
           id={"#{@id}-stage"}
           data-dicex-stage
           phx-update="ignore"
-          aria-hidden="true"
         >
         </div>
 
@@ -238,6 +250,9 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
        |> assign(:configuration_error, nil)
        |> assign_theme("obsidian")
        |> assign(:engine, "3d")
+       |> assign(:roll_mode, "auto")
+       |> assign(:manual_timeout_ms, @manual_timeout)
+       |> assign(:pending_options, %{})
        |> assign(:physics, false)
        |> assign(:rng, nil)
        |> assign(:limits, [])
@@ -276,14 +291,14 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
     def update(%{reveal_nonce: nonce}, socket) do
       {:ok,
        if(socket.assigns.roll_nonce == nonce,
-         do: maybe_reveal(socket, socket.assigns.pending_result),
+         do: maybe_reveal(socket, socket.assigns.pending_result, :timeout),
          else: socket
        )}
     end
 
     def update(%{id: id} = opts, socket) do
       previous_engine = socket.assigns.engine
-      {limits, timeout, configuration_error} = normalize_configuration(opts)
+      {limits, timeout, manual_timeout, configuration_error} = normalize_configuration(opts)
 
       socket =
         socket
@@ -292,6 +307,8 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
         |> assign(:error, configuration_error || previous_expression_error(socket))
         |> assign_theme(Map.get(opts, :theme, "obsidian"), Map.get(opts, :theme_overrides, %{}))
         |> assign(:engine, if(Map.get(opts, :engine) == "2d", do: "2d", else: "3d"))
+        |> assign(:roll_mode, choice(opts[:roll_mode], ~w(auto manual), "auto"))
+        |> assign(:manual_timeout_ms, manual_timeout)
         |> assign(:physics, Map.get(opts, :physics, false) == true)
         |> assign(:rng, Map.get(opts, :rng))
         |> assign(:limits, limits)
@@ -425,7 +442,8 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
 
           authoritative = server_authoritative?(socket.assigns, expression)
 
-          socket = arm_reveal_timer(socket, nonce)
+          options = roll_options(socket.assigns)
+          socket = arm_reveal_timer(socket, nonce, options)
 
           socket =
             socket
@@ -435,6 +453,7 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
             |> assign(:pending_result, result)
             |> assign(:pending_limits, Keyword.take(socket.assigns.limits, @limit_options))
             |> assign(:pending_authoritative, authoritative)
+            |> assign(:pending_options, options)
             |> assign(:roll_nonce, nonce)
             |> push_roll(result, authoritative, nonce)
 
@@ -457,16 +476,29 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
 
     defp animated?(assigns), do: assigns.show_stage and assigns.animation != "none"
 
-    defp arm_reveal_timer(socket, nonce) do
+    defp roll_options(%{roll_mode: "manual"} = assigns) do
+      %{
+        roll_mode: "manual",
+        manual_timeout_ms: assigns.manual_timeout_ms,
+        cup_hint: assigns.labels.cup_hint,
+        release_label: assigns.labels.release_label
+      }
+    end
+
+    defp roll_options(_assigns), do: %{roll_mode: "auto"}
+
+    defp arm_reveal_timer(socket, nonce, options) do
       socket = cancel_reveal_timer(socket)
+      timeout = socket.assigns.reveal_timeout
+      wait = Map.get(options, :manual_timeout_ms) || 0
 
       timer =
-        if animated?(socket.assigns) do
+        if animated?(socket.assigns) and is_integer(timeout) do
           send_update_after(
             self(),
             __MODULE__,
             %{id: socket.assigns.id, reveal_nonce: nonce},
-            socket.assigns.reveal_timeout
+            min(wait + timeout, @max_timeout)
           )
         end
 
@@ -550,6 +582,7 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
       payload =
         result
         |> Result.to_roll_event()
+        |> Map.merge(socket.assigns.pending_options)
         |> Map.merge(%{authoritative: authoritative, nonce: nonce})
 
       push_event(socket, roll_event(socket.assigns.id), payload)
@@ -558,12 +591,17 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
     # Physical faces can change which dice are kept, and an invalid report or
     # timeout can restore the server's fallback. Commit that final presentation
     # separately from the animation request; older hooks can ignore this event.
-    defp push_physical_result(%{assigns: %{pending_authoritative: false}} = socket, result) do
-      payload = Result.to_roll_event(result) |> Map.put(:nonce, socket.assigns.roll_nonce)
-      push_event(socket, "dic_ex:result:#{socket.assigns.id}", payload)
-    end
+    defp commit_result(socket, result, reason) do
+      # A server timeout can also close a manual cup waiting for input.
+      manual_timeout = reason == :timeout and socket.assigns.pending_options.roll_mode == "manual"
 
-    defp push_physical_result(socket, _result), do: socket
+      if manual_timeout or not socket.assigns.pending_authoritative do
+        payload = Result.to_roll_event(result) |> Map.put(:nonce, socket.assigns.roll_nonce)
+        push_event(socket, "dic_ex:result:#{socket.assigns.id}", payload)
+      else
+        socket
+      end
+    end
 
     # LiveView remounts the hook when its engine changes. Replay the pending
     # result so the new renderer continues this roll with the same nonce.
@@ -581,17 +619,19 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
 
     # Reveal the pending result exactly once. Guards against the settle event
     # and the fallback timer both firing, and against a stale pending result.
-    defp maybe_reveal(socket, nil), do: socket
-    defp maybe_reveal(%{assigns: %{rolling: false}} = socket, _result), do: socket
+    defp maybe_reveal(socket, result, reason \\ :settled)
+    defp maybe_reveal(socket, nil, _reason), do: socket
+    defp maybe_reveal(%{assigns: %{rolling: false}} = socket, _result, _reason), do: socket
 
-    defp maybe_reveal(socket, result) do
-      socket = socket |> cancel_reveal_timer() |> push_physical_result(result)
+    defp maybe_reveal(socket, result, reason) do
+      socket = socket |> cancel_reveal_timer() |> commit_result(result, reason)
       notify_host(socket, result)
 
       socket
       |> assign(:result, result)
       |> assign(:rolling, false)
       |> assign(:pending_result, nil)
+      |> assign(:pending_options, %{})
       |> assign(:pending_limits, [])
     end
 
@@ -637,10 +677,15 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
     defp normalize_configuration(opts) do
       {limits, limits_error} = normalize_limits(Map.get(opts, :limits, []))
 
-      {timeout, timeout_error} =
-        normalize_timeout(Map.get(opts, :reveal_timeout, @reveal_fallback))
+      {timeout, timeout_error} = reveal_timeout(opts)
+      manual = Map.get(opts, :manual_timeout_ms, @manual_timeout)
 
-      {limits, timeout, limits_error || timeout_error || validate_default(opts)}
+      manual_error =
+        unless is_nil(manual) or (is_integer(manual) and manual in 0..@max_timeout),
+          do: "manual_timeout_ms must be nil or an integer between 0 and 4294967295"
+
+      {limits, timeout, manual,
+       limits_error || timeout_error || manual_error || validate_default(opts)}
     end
 
     defp previous_expression_error(%{assigns: %{configuration_error: nil, error: error}}),
@@ -662,11 +707,17 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
       end
     end
 
-    defp normalize_timeout(value) when is_integer(value) and value in 0..4_294_967_295,
-      do: {value, nil}
+    defp reveal_timeout(%{reveal_timeout: value})
+         when is_integer(value) and value in 0..@max_timeout,
+         do: {value, nil}
 
-    defp normalize_timeout(_),
+    defp reveal_timeout(%{reveal_timeout: _}),
       do: {@reveal_fallback, "reveal_timeout must be an integer between 0 and 4294967295"}
+
+    defp reveal_timeout(%{roll_mode: "manual", manual_timeout_ms: value}) when value in [nil, 0],
+      do: {nil, nil}
+
+    defp reveal_timeout(_), do: {@reveal_fallback, nil}
 
     defp validate_default(opts) do
       case Map.fetch(opts, :default) do
@@ -682,6 +733,11 @@ if Code.ensure_loaded?(Phoenix.LiveComponent) and Code.ensure_loaded?(Jason) do
     end
 
     defp normalize_labels(labels) when is_map(labels) do
+      release =
+        Map.get(labels, :release, Map.get(labels, "release", @default_labels.release_label))
+
+      labels = Map.put_new(labels, "release_label", release)
+
       Map.new(@default_labels, fn {key, default} ->
         value = Map.get(labels, key, Map.get(labels, Atom.to_string(key), default))
         {key, if(is_binary(value) and String.valid?(value), do: value, else: default)}

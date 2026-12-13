@@ -9,7 +9,7 @@ defmodule DicEx.Dice do
   exist for consumers (e.g. to build a dice-tray UI or validate a chat command).
 
   The face layout maps each die type to a stable, ordered list so a client can
-  orient the correct value up after the physics settle.
+  orient the markings before animating a throw.
   """
 
   @supported [4, 6, 8, 10, 12, 20, 100]
@@ -35,8 +35,9 @@ defmodule DicEx.Dice do
 
   @doc """
   The ordered face list for a die. For standard dice the faces run `1..sides`.
-  A d100 is modelled as a tens die (`10, 20, ... 100`) for display purposes;
-  rolling still uses the uniform `1..100` range.
+  The catalog models a d100 as a tens die (`10, 20, ... 100`). Rolls use the
+  uniform `1..100` range. The automatic server-authoritative 3D renderer
+  displays that value with a tens die and a units die, where 00 and 0 give 100.
 
       iex> DicEx.Dice.faces(6)
       [1, 2, 3, 4, 5, 6]

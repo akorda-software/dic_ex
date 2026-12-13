@@ -1,12 +1,30 @@
-// Builds low-poly polyhedral dice with per-face pixel-art textures and the
-// quaternion used to present static dice with a chosen value facing up.
-//
-// Rolling dice are pure cosmetic theatre — the authoritative value comes from
-// the Elixir roll shown by the LiveComponent once the physical dice settle.
+// Build the convex die, its printed faces and its optional presentation pose.
 
 const FACE_EPS = 0.02 // cosine tolerance for clustering coplanar triangles
 
 import { makeFaceTexture } from "./pixel_textures.js"
+
+// A roll (or a theme repaint) owns one geometry and one set of textures per
+// shape. Material instances stay private so dimming a die affects only it.
+export function poolBuilder(theme, THREE) {
+  const models = new Map()
+  return (sides, percentile) => {
+    const key = percentile || sides
+    if (!models.has(key)) {
+      // The standalone tens layout is DicEx.Dice.faces(100). A percentile
+      // pair instead uses 00..90 and 0..9, including zero on each solid.
+      const step = sides === 100 ? 10 : 1
+      const values = Array.from({ length: sides / step }, (_, i) => (percentile ? i : i + 1) * step)
+      const model = buildDie(sides, values, theme, THREE)
+      models.set(key, model)
+      return model
+    }
+    const model = models.get(key)
+    const mesh = model.mesh.clone()
+    mesh.material = model.mesh.material.map(material => material.clone())
+    return { ...model, mesh }
+  }
+}
 
 // Build everything needed to render and orient one die type.
 export function buildDie(sides, values, theme, THREE) {
@@ -16,13 +34,12 @@ export function buildDie(sides, values, theme, THREE) {
   // while correcting its geometry and texture handedness.
   assignValues(faces, values, sides === 10 || sides === 100 ? -1 : 1)
   applyFaceGroups(geometry, faces, THREE)
-  if (sides === 4) assignVertexLabels(faces)
-  const material = makeMultiMaterial(faces, theme, THREE)
+  if (sides === 4) assignEdgeLabels(faces, THREE)
+  const material = makeMultiMaterial(faces, theme, THREE, sides)
   const mesh = new THREE.Mesh(geometry, material)
   mesh.castShadow = true
 
-  // Tetrahedra read the upper vertex, numbered by its opposite resting face.
-  // Other dice read the chosen top face (+Y).
+  // Tetrahedra read the supporting face (-Y), other dice the top face (+Y).
   return {
     mesh,
     faces,
@@ -43,7 +60,6 @@ function makeGeometry(sides, THREE) {
       geo = new THREE.TetrahedronGeometry(r, 0)
       break
     case 6:
-      // bevelled cube would be nicer but a crisp cube fits the pixel aesthetic
       geo = new THREE.BoxGeometry(r * 1.4, r * 1.4, r * 1.4)
       break
     case 8:
@@ -172,11 +188,19 @@ function clusterFaces(geometry, THREE, sides) {
     // A kite's centroid vector is not parallel to its plane normal. Using the
     // actual outward normal makes the selected face exactly horizontal.
     f.upQuaternion = quaternionAlign(f.normal, target, THREE)
+    // Keep an apex above the inscription on triangles, pentagons and kites.
+    // The cube's original frame already has a horizontal baseline.
+    f.printedUp = faceV(f.normal, THREE).negate()
+    if (sides !== 6) {
+      const candidates = f.vertices.map(v => v.clone().sub(f.centroid))
+      const score = v => v.length() + 0.001 * v.dot(f.printedUp)
+      f.printedUp = candidates.reduce((a, b) => score(a) > score(b) ? a : b).normalize()
+    }
     if (sides !== 4) {
       // The camera sits toward +Z. Make the printed digit's top point toward
       // -Z, so authoritative and idle dice read upright instead of sideways or
       // upside down. Physics-truth dice never apply this presentation pose.
-      const printedUp = faceV(f.normal, THREE).negate().applyQuaternion(f.upQuaternion)
+      const printedUp = f.printedUp.clone().applyQuaternion(f.upQuaternion)
       const desiredUp = new THREE.Vector3(0, 0, -1)
       const angle = Math.atan2(new THREE.Vector3().crossVectors(printedUp, desiredUp).dot(target), printedUp.dot(desiredUp))
       f.upQuaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(target, angle))
@@ -266,23 +290,25 @@ function applyFaceGroups(geometry, faces, THREE) {
     // triangle creates seams through the digit on triangulated kite/pentagon
     // faces; all triangles must share the same center, axes and radius.
     const radius = Math.max(...face.vertices.map((v) => v.distanceTo(face.centroid)))
-    const axisU = faceU(face.normal, THREE)
-    const axisV = faceV(face.normal, THREE)
+    const axisV = face.printedUp
+    const axisU = new THREE.Vector3().crossVectors(axisV, face.normal).normalize()
     const project = (vertex) => {
       const offset = vertex.clone().sub(face.centroid)
-      return { u: 0.5 - offset.dot(axisU) / (radius * 2), v: 0.5 - offset.dot(axisV) / (radius * 2) }
+      return { u: 0.5 + offset.dot(axisU) / (radius * 2), v: 0.5 + offset.dot(axisV) / (radius * 2) }
     }
     face.vertexUVs = face.vertices.map(project)
 
+    // Merge consecutive triangles into a single draw for each logical face.
+    // Preserve the original vertex order and support non-contiguous regions.
     for (const t of face.triangles) {
-      geometry.addGroup(t * 3, 3, matIndex)
+      const last = geometry.groups[geometry.groups.length - 1]
+      if (last?.materialIndex === matIndex && last.start + last.count === t * 3) last.count += 3
+      else geometry.addGroup(t * 3, 3, matIndex)
       // project the triangle into the face plane and normalise by its radius
       const a = new THREE.Vector3().fromBufferAttribute(pos, t * 3)
       const b = new THREE.Vector3().fromBufferAttribute(pos, t * 3 + 1)
       const c = new THREE.Vector3().fromBufferAttribute(pos, t * 3 + 2)
-      // u is negated so the digit frame (right, up) = (-faceU, -faceV) is
-      // right-handed with the face normal — otherwise the number renders as a
-      // mirror image. (faceU × faceV == +N, so (faceU, -faceV) is left-handed.)
+      // The texture frame is right-handed: axisU × axisV == normal.
       for (const [index, vertex] of [a, b, c].entries()) {
         const point = project(vertex)
         uv[(t * 3 + index) * 2] = point.u
@@ -294,17 +320,30 @@ function applyFaceGroups(geometry, faces, THREE) {
   geometry.setAttribute("uv", new THREE.BufferAttribute(uv, 2))
 }
 
-// A d4 has no top face. Number each vertex by the opposite face's value, and
-// repeat that vertex label on all three adjoining faces. The upper vertex then
-// gives the same result as the bottom-face physics read, visibly from any side.
-function assignVertexLabels(faces) {
+// Read the bottom edge of any exposed triangle. Its neighbour across that
+// edge is the supporting face, so all three visible labels agree.
+function assignEdgeLabels(faces, THREE) {
   for (const face of faces) {
-    face.vertexLabels = face.vertices.map((vertex, index) => {
-      const opposite = faces.reduce((best, candidate) =>
-        candidate.normal.dot(vertex) < best.normal.dot(vertex) ? candidate : best
-      )
-      return { ...face.vertexUVs[index], value: opposite.value }
+    face.edgeLabels = face.vertexUVs.map((a, index) => {
+      const next = (index + 1) % 3
+      const b = face.vertexUVs[next]
+      const neighbour = faces.find(other => other !== face && [index, next].every(i =>
+        other.vertices.some(v => v.distanceToSquared(face.vertices[i]) < 1e-10)))
+      // The canvas Y axis runs opposite the texture V axis. The centroid lies
+      // on the perpendicular from each edge to the opposite apex.
+      const x = (a.u + b.u) / 2, y = 1 - (a.v + b.v) / 2
+      return {
+        value: neighbour.value,
+        x: x + (0.5 - x) * 0.48,
+        y: y + (0.5 - y) * 0.48,
+        angle: Math.atan2(0.5 - x, y - 0.5)
+      }
     })
+
+    // Yaw only the presentation pose. A physical d4 keeps Rapier's rotation.
+    const front = faces.find(other => other !== face).normal.clone().applyQuaternion(face.upQuaternion)
+    const yaw = -Math.atan2(front.x, front.z)
+    face.upQuaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw))
   }
 }
 
@@ -319,13 +358,14 @@ function faceV(normal, THREE) {
   return new THREE.Vector3().crossVectors(normal, faceU(normal, THREE)).normalize()
 }
 
-function makeMultiMaterial(faces, theme, THREE) {
+function makeMultiMaterial(faces, theme, THREE, sides) {
   return faces.map((face) => {
-    const tex = makeFaceTexture(face.value, theme, THREE, { corners: face.vertexLabels })
+    const label = sides === 100 && face.value === 0 ? "00" : face.value
+    const tex = makeFaceTexture(label, theme, THREE, { vertexUVs: face.vertexUVs, edges: face.edgeLabels })
     return new THREE.MeshStandardMaterial({
       map: tex,
-      roughness: 0.55,
-      metalness: 0.05,
+      roughness: 0.46,
+      metalness: 0.025,
       flatShading: true,
       side: THREE.FrontSide
     })

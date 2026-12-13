@@ -12,11 +12,19 @@ defmodule DicEx do
 
   @doc """
   Capabilities of the bundled renderer, so hosts can feature-detect across
-  package versions. `authoritative_3d: true` means the 3D hook accepts
-  `authoritative: true` roll events and settles on the supplied faces.
+  package versions. Both hooks support `roll_mode: "manual"` independently of
+  the choice of engine. The 3D hook can settle on server-supplied values or
+  report physical faces. Read the d4 along its resting edges.
   """
-  @spec renderer_capabilities() :: %{authoritative_3d: boolean()}
-  def renderer_capabilities, do: %{authoritative_3d: true}
+  @spec renderer_capabilities() :: %{
+          authoritative_3d: boolean(),
+          manual_3d: boolean(),
+          manual_2d: boolean(),
+          d4_bottom_read: boolean()
+        }
+  def renderer_capabilities do
+    %{authoritative_3d: true, manual_3d: true, manual_2d: true, d4_bottom_read: true}
+  end
 
   @type roll_opt ::
           {:rng, module() | {module(), term()}}

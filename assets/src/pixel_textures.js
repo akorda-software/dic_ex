@@ -1,22 +1,5 @@
-// Pixel-art face textures drawn on a canvas with a tiny 3x5 bitmap font.
-// Every texture is built procedurally so the package ships zero binary assets
-// and the palette can be themed at runtime.
-
-// 3x5 bitmap glyphs for 0-9. Each row is a 3-bit string.
-const GLYPHS = {
-  "-": ["000", "000", "111", "000", "000"],
-  "+": ["000", "010", "111", "010", "000"],
-  "0": ["111", "101", "101", "101", "111"],
-  "1": ["010", "110", "010", "010", "111"],
-  "2": ["111", "001", "111", "100", "111"],
-  "3": ["111", "001", "111", "001", "111"],
-  "4": ["101", "101", "111", "001", "001"],
-  "5": ["111", "100", "111", "001", "111"],
-  "6": ["111", "100", "111", "101", "111"],
-  "7": ["111", "001", "010", "010", "010"],
-  "8": ["111", "101", "111", "101", "111"],
-  "9": ["111", "101", "111", "001", "111"]
-}
+// Both renderers use the same procedural faces and the host's live palette.
+import { drawNumber } from "./numerals.js"
 
 // Themeable palettes. "obsidian" = dark draconic, "arcane" = parchment/gold,
 // "dnd" = leather/brass with parchment dice.
@@ -59,7 +42,7 @@ export const THEMES = {
   }
 }
 
-const FACE_PX = 64 // logical texture resolution; upscaled for chunky pixels
+export const FACE_PX = 256
 
 // Resolve a theme into a full palette. Accepts a built-in name ("obsidian" /
 // "arcane" / "dnd") OR a custom palette object (any subset of keys; merged over the
@@ -69,186 +52,117 @@ export function getPalette(theme) {
   return THEMES[theme] || THEMES.obsidian
 }
 
-/**
- * Draw a single die face showing `value` onto a fresh canvas and return it.
- * Pure 2D-canvas work (no Three.js), so the 2D engine reuses the exact same
- * pixel-art look as the 3D textures without pulling in WebGL.
- */
-export function drawFaceCanvas(value, theme, layout = {}) {
-  const palette = getPalette(theme)
-  const canvas = document.createElement("canvas")
-  canvas.width = FACE_PX
-  canvas.height = FACE_PX
-  const ctx = canvas.getContext("2d")
-
-  // Base fill with a subtle diagonal sheen for a low-poly look.
-  ctx.fillStyle = palette.face
-  ctx.fillRect(0, 0, FACE_PX, FACE_PX)
-
-  ctx.fillStyle = palette.sheen
-  ctx.beginPath()
-  ctx.moveTo(0, 0)
-  ctx.lineTo(FACE_PX, 0)
-  ctx.lineTo(FACE_PX, FACE_PX * 0.32)
-  ctx.lineTo(0, FACE_PX * 0.32)
-  ctx.closePath()
-  ctx.globalAlpha = 0.35
-  ctx.fill()
-  ctx.globalAlpha = 1
-
-  // Pixel border frame.
-  const b = 4
-  drawPixelRect(ctx, b, b, FACE_PX - 2 * b, FACE_PX - 2 * b, palette.faceEdge)
-
-  // Render the value with the bitmap font, centred.
-  if (layout.corners) drawCornerNumbers(ctx, layout.corners, palette)
-  else drawNumber(ctx, String(value), palette)
-
-  return canvas
-}
-
-// Silhouette of each polyhedral die as a polygon in unit (0..1) coords, used by
-// the 2D engine so every die reads as its real shape instead of a flat tile.
-// Vertices are wound clockwise starting at the top.
+// Projected silhouettes in clockwise canvas coordinates. A d4's large value
+// sits near the resting edge. The d10's long kite distinguishes it from a d8.
 const DIE_SHAPES = {
-  4: [[0.5, 0.1], [0.9, 0.9], [0.1, 0.9]], // tetrahedron -> triangle
-  6: [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]], // cube -> square
-  8: [[0.5, 0.06], [0.94, 0.5], [0.5, 0.94], [0.06, 0.5]], // octahedron -> diamond
-  10: [[0.5, 0.06], [0.92, 0.3], [0.74, 0.94], [0.26, 0.94], [0.08, 0.3]], // d10 -> kite
-  12: [[0.5, 0.06], [0.94, 0.28], [0.78, 0.94], [0.22, 0.94], [0.06, 0.28]], // dodeca -> pentagon
-  20: [[0.26, 0.1], [0.74, 0.1], [0.98, 0.5], [0.74, 0.9], [0.26, 0.9], [0.02, 0.5]] // icosa -> hexagon
+  4: [[0.5, 0.035], [0.98, 0.905], [0.02, 0.905]],
+  6: [[0.069, 0.069], [0.931, 0.069], [0.931, 0.931], [0.069, 0.931]],
+  8: [[0.5, 0.013], [0.98, 0.5], [0.5, 0.987], [0.02, 0.5]],
+  10: [[0.5, 0.012], [0.955, 0.61], [0.5, 0.976], [0.045, 0.61]],
+  12: [[0.5, 0.012], [0.971, 0.345], [0.79, 0.93], [0.21, 0.93], [0.029, 0.345]],
+  20: [[0.25, 0.065], [0.75, 0.065], [0.99, 0.5], [0.75, 0.935], [0.25, 0.935], [0.01, 0.5]]
+}
+const SQUARE = [[0, 0], [1, 0], [1, 1], [0, 1]]
+const inset = (shape, scale) => shape.map(([x, y]) =>
+  [0.5 + (x - 0.5) * scale, 0.5 + (y - 0.5) * scale])
+
+function trace(ctx, shape) {
+  ctx.beginPath()
+  ctx.moveTo(...shape[0])
+  for (let i = 1; i < shape.length; i++) ctx.lineTo(...shape[i])
+  ctx.closePath()
 }
 
-const DIE_NUMBER_LAYOUTS = {
-  // A square-centred 8px glyph touches the transparent corners of the triangle.
-  4: { centerY: FACE_PX * 0.64, maxScale: 5 }
-}
-
-/**
- * Draw a die face shaped like its real polyhedron (triangle, diamond, hexagon…)
- * with a chunky pixel border and the centred bitmap-font number. The 2D-engine
- * counterpart of `drawFaceCanvas` (which stays square because the 3D renderer
- * maps it onto actual 3D geometry).
- */
-export function drawDieFaceCanvas(value, sides, theme) {
+function paintFace(polygon, value, theme, edges, sides) {
   const palette = getPalette(theme)
   const canvas = document.createElement("canvas")
-  canvas.width = FACE_PX
-  canvas.height = FACE_PX
+  canvas.width = canvas.height = FACE_PX
   const ctx = canvas.getContext("2d")
-  ctx.imageSmoothingEnabled = false
+  ctx.scale(FACE_PX, FACE_PX)
+  ctx.lineJoin = "round"
 
-  const shape = DIE_SHAPES[sides] || DIE_SHAPES[6]
-  const trace = () => {
-    ctx.beginPath()
-    shape.forEach(([ux, uy], i) =>
-      i === 0 ? ctx.moveTo(ux * FACE_PX, uy * FACE_PX) : ctx.lineTo(ux * FACE_PX, uy * FACE_PX)
-    )
-    ctx.closePath()
+  // The mesh clips the texture in 3D. Bleed colour past the perimeter so
+  // mipmaps never sample transparent black at the seams.
+  if (!sides) {
+    ctx.fillStyle = palette.faceEdge
+    ctx.fillRect(0, 0, 1, 1)
   }
 
-  // themed fill + sheen, clipped to the die silhouette
-  trace()
-  ctx.save()
-  ctx.clip()
-  ctx.fillStyle = palette.face
-  ctx.fillRect(0, 0, FACE_PX, FACE_PX)
-  ctx.fillStyle = palette.sheen
-  ctx.globalAlpha = 0.35
-  ctx.fillRect(0, 0, FACE_PX, FACE_PX * 0.32)
-  ctx.globalAlpha = 1
-  ctx.restore()
+  trace(ctx, polygon)
+  const face = ctx.createLinearGradient(0.25, 0, 0.75, 1)
+  face.addColorStop(0, palette.sheen)
+  face.addColorStop(0.62, palette.face)
+  face.addColorStop(1, palette.face)
+  ctx.fillStyle = face
+  ctx.fill()
 
-  // chunky pixel border hugging the silhouette
-  trace()
-  ctx.lineWidth = 4
-  ctx.lineJoin = "miter"
-  ctx.strokeStyle = palette.faceEdge
+  // A cut facet per edge catches the light from the upper left. The wider
+  // shoulders on 2D dice supply some of the depth ordinarily given by a mesh.
+  const bevel = sides ? 0.81 : edges ? 0.94 : 0.925
+  const rim = inset(polygon, bevel)
+  for (let i = 0; i < polygon.length; i++) {
+    const j = (i + 1) % polygon.length
+    const a = polygon[i], b = polygon[j]
+    const dx = b[0] - a[0], dy = b[1] - a[1]
+    const light = (dx - 0.7 * dy) / Math.hypot(dx, dy)
+    trace(ctx, [a, b, rim[j], rim[i]])
+    ctx.fillStyle = light > 0 ? palette.sheen : palette.faceEdge
+    ctx.globalAlpha = 0.8
+    ctx.fill()
+    ctx.fillStyle = light > 0 ? "#fff3c9" : "#090516"
+    ctx.globalAlpha = 0.17 + Math.abs(light) * 0.24
+    ctx.fill()
+  }
+
+  if (sides && sides !== 6) {
+    // Reflections of the neighbouring facets, kept faint behind the ink.
+    for (let i = 0; i < rim.length; i += 2) {
+      trace(ctx, [rim[i], rim[(i + 1) % rim.length], [0.5, 0.5]])
+      ctx.fillStyle = palette.pipShadow
+      ctx.globalAlpha = 0.14
+      ctx.fill()
+    }
+  }
+
+  // Hairline inlay inside the bevel. Never stroke a bounding box around a
+  // triangle, kite or pentagon.
+  ctx.globalAlpha = 0.65
+  ctx.lineWidth = sides ? 0.016 : 0.009
+  ctx.strokeStyle = palette.border
+  trace(ctx, rim)
   ctx.stroke()
-
-  // centred bitmap-font number
-  drawNumber(ctx, String(value), palette, DIE_NUMBER_LAYOUTS[sides])
-
+  ctx.globalAlpha = 0.85
+  ctx.lineWidth = sides ? 0.019 : 0.011
+  ctx.strokeStyle = palette.faceEdge
+  trace(ctx, polygon)
+  ctx.stroke()
+  ctx.globalAlpha = 1
+  if (edges) {
+    for (const edge of edges) drawNumber(ctx, edge.value, palette, polygon, edge)
+  } else {
+    drawNumber(ctx, value, palette, sides ? inset(polygon, 0.87) : polygon)
+  }
   return canvas
 }
 
-/**
- * Build a THREE.CanvasTexture for a single die face showing `value`.
- * The texture is NearestFilter so the bitmap font stays crisp at any distance.
- */
+export function drawFaceCanvas(value, theme, layout = {}) {
+  // Vertex enumeration follows triangle storage order, which can self-cross
+  // for d6, d10 and d12. Sort a copy around the interior UV origin.
+  const polygon = layout.vertexUVs?.map(({ u, v }) => [u, 1 - v]) || SQUARE
+  const angle = ([x, y]) => Math.atan2(y - 0.5, x - 0.5)
+  return paintFace([...polygon].sort((a, b) => angle(a) - angle(b)), value, theme, layout.edges)
+}
+
+export function drawDieFaceCanvas(value, sides, theme) {
+  return paintFace(DIE_SHAPES[sides] || DIE_SHAPES[6], value, theme, null, sides)
+}
+
 export function makeFaceTexture(value, themeName, THREE, layout) {
-  const canvas = drawFaceCanvas(value, themeName, layout)
-  const tex = new THREE.CanvasTexture(canvas)
-  tex.magFilter = THREE.NearestFilter // crisp up close (pixel-art)
-  tex.minFilter = THREE.NearestMipmapLinearFilter // smooth shimmer at a distance
+  const tex = new THREE.CanvasTexture(drawFaceCanvas(value, themeName, layout))
+  tex.magFilter = THREE.LinearFilter
+  tex.minFilter = THREE.LinearMipmapLinearFilter
   tex.generateMipmaps = true
   tex.anisotropy = 4
   tex.colorSpace = THREE.SRGBColorSpace
   return tex
-}
-
-function drawCornerNumbers(ctx, corners, palette) {
-  for (const corner of corners) {
-    const dx = (corner.u - 0.5) * FACE_PX
-    const dy = (0.5 - corner.v) * FACE_PX
-    ctx.save()
-    ctx.translate(FACE_PX / 2 + dx * 0.5, FACE_PX / 2 + dy * 0.5)
-    ctx.rotate(Math.atan2(dx, -dy))
-    drawNumber(ctx, String(corner.value), palette, { centerX: 0, centerY: 0, maxScale: 2 })
-    ctx.restore()
-  }
-}
-
-function drawPixelRect(ctx, x, y, w, h, fill) {
-  ctx.fillStyle = fill
-  ctx.fillRect(x, y, w, 2)
-  ctx.fillRect(x, y + h - 2, w, 2)
-  ctx.fillRect(x, y, 2, h)
-  ctx.fillRect(x + w - 2, y, 2, h)
-}
-
-function drawNumber(ctx, text, palette, layout = {}) {
-  const glyphs = text.split("").map((c) => GLYPHS[c]).filter(Boolean)
-  if (glyphs.length === 0) return
-
-  const glyphW = 3
-  const glyphH = 5
-  const maxScale = layout?.maxScale || 8
-  const scale = Math.floor(Math.min(maxScale, FACE_PX / ((glyphs.length * glyphW + (glyphs.length - 1)) + 10)))
-  const totalW = glyphs.length * glyphW * scale + (glyphs.length - 1) * scale
-  const totalH = glyphH * scale
-  const centerX = layout?.centerX ?? FACE_PX / 2
-  const centerY = layout?.centerY ?? FACE_PX / 2
-  const originX = Math.floor(centerX - totalW / 2)
-  const originY = Math.floor(centerY - totalH / 2)
-
-  glyphs.forEach((rows, gi) => {
-    const gx = originX + gi * (glyphW * scale + scale)
-    rows.forEach((row, ry) => {
-      for (let cx = 0; cx < glyphW; cx++) {
-        if (row[cx] === "1") {
-          const px = gx + cx * scale
-          const py = originY + ry * scale
-          // drop shadow for depth, then pip colour
-          ctx.fillStyle = palette.pipShadow
-          ctx.fillRect(px + 1, py + 1, scale, scale)
-          ctx.fillStyle = palette.pip
-          ctx.fillRect(px, py, scale, scale)
-        }
-      }
-    })
-  })
-
-  // A settled die can have any in-plane rotation. Mark the bottom of 6 and 9
-  // so rotating either digit never changes the value a player reads.
-  if (text === "6" || text === "9") {
-    const markerX = originX + scale
-    const markerY = originY + totalH + Math.max(1, Math.floor(scale / 2))
-    const markerWidth = Math.max(1, totalW - 2 * scale)
-    const markerHeight = Math.max(1, Math.floor(scale / 2))
-    ctx.fillStyle = palette.pipShadow
-    ctx.fillRect(markerX + 1, markerY + 1, markerWidth, markerHeight)
-    ctx.fillStyle = palette.pip
-    ctx.fillRect(markerX, markerY, markerWidth, markerHeight)
-  }
 }

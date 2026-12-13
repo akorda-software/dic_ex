@@ -1,7 +1,6 @@
-/* dicEx — pixel-art 3D dice roller component styles.
+/* dicEx — tabletop roller component styles.
  * Ship alongside priv/static/dic_ex.min.js. Theme via .dicex-theme-obsidian |
- * .dicex-theme-arcane | .dicex-theme-dnd on the root. Pixel-friendly: hard
- * edges, no rounded corners, chunky borders. */
+ * .dicex-theme-arcane | .dicex-theme-dnd on the root. */
 
 .dicex-roller {
   --dicex-bg: #14101f;
@@ -26,7 +25,7 @@
   color: var(--dicex-ink);
   background: var(--dicex-bg);
   border: 3px solid var(--dicex-edge);
-  image-rendering: pixelated;
+  image-rendering: auto;
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -77,16 +76,37 @@
   height: var(--dicex-stage-h);
   min-height: 120px;
   background:
-    linear-gradient(180deg, var(--dicex-stage-glow) 0%, rgba(20, 16, 31, 0) 60%),
-    repeating-conic-gradient(var(--dicex-stage-tile-a) 0% 25%, var(--dicex-stage-tile-b) 0% 50%) 50% / 24px 24px;
+    radial-gradient(ellipse at 42% 34%, var(--dicex-stage-glow) 0%, transparent 76%),
+    repeating-linear-gradient(120deg, #00000005 0 1px, transparent 1px 3px),
+    radial-gradient(ellipse, var(--dicex-stage-tile-a), var(--dicex-stage-tile-b));
+  box-shadow: inset 0 0 24px #10071e33;
+  box-sizing: border-box;
   position: relative;
   border-bottom: 3px solid var(--dicex-edge);
 }
 
 .dicex-stage canvas {
+  image-rendering: auto;
   display: block;
   width: 100%;
   height: 100%;
+}
+
+/* A host can give the stage only a min-height. An in-flow canvas would then
+ * resolve height:100% against its own intrinsic aspect ratio in a flex modal.
+ * The stage defines the viewport, including after a LiveView resize. */
+.dicex-stage > canvas {
+  position: absolute;
+  inset: 0;
+}
+
+/* A hook-only host can shrink when it shows the result below the roller.
+ * Use the requested height as a flex basis so the whole tray still fits
+ * after the cup controls disappear, including in a short landscape dialog. */
+.dicex-roller > .dicex-stage:only-child,
+.dicex-roller > .dicex-stage[data-dicex-cup] {
+  flex-basis: var(--dicex-stage-h);
+  min-height: 120px;
 }
 
 .dicex-controls {
@@ -296,7 +316,7 @@
 }
 
 /* ---- 2D engine --------------------------------------------------------------
- * Same component, no WebGL/Rapier. The stage becomes a flex tray of pixel-art
+ * Same component, no WebGL/Rapier. The stage becomes a flex tray of tabletop
  * dice. Each die's canvas draws its real polyhedral silhouette (triangle /
  * diamond / hexagon…) with its own fill + border, so the wrapper stays
  * transparent and only adds a drop-shadow for depth. */
@@ -307,15 +327,17 @@
   align-items: center;
   justify-content: center;
   align-content: center;
-  gap: 14px;
-  padding: 14px;
+  gap: var(--dicex-die-gap, 12px);
+  padding: 8px;
+  overflow: auto;
 }
 
 .dicex-die2d {
-  width: 72px;
-  height: 72px;
-  image-rendering: pixelated;
-  filter: drop-shadow(3px 3px 0 #00000055);
+  flex: none;
+  width: var(--dicex-die-size, 82px);
+  height: var(--dicex-die-size, 82px);
+  image-rendering: auto;
+  filter: drop-shadow(1px 4px 3px #00000066);
   animation: dicex-drop-2d 160ms ease-out;
 }
 
@@ -330,7 +352,7 @@
 }
 
 .dicex-die2d[data-label] .dicex-die2d-canvas {
-  height: 72px;
+  height: var(--dicex-die-size, 82px);
 }
 
 .dicex-die-label {
@@ -346,6 +368,86 @@
 .dicex-die2d.dicex-dropped {
   opacity: 0.32;
   filter: saturate(0.35) drop-shadow(3px 3px 0 #00000055);
+}
+
+.dicex-die2d.dicex-resting {
+  animation: none;
+}
+
+/* Manual input stays inside the ignored stage. Leave the host's title bar,
+ * scroll area, Escape key and any other rollers on the page alone. */
+[data-dicex-stage][data-dicex-cup] {
+  container-type: inline-size;
+  position: relative;
+  padding: 0;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+[data-dicex-cup="loaded"] { cursor: grab; }
+[data-dicex-cup="dragging"] { cursor: grabbing; }
+
+.dicex-cup-controls {
+  position: absolute;
+  z-index: 1;
+  inset: auto 8px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(6px, 2cqi, 14px);
+  color: var(--dicex-ink, #f8ecd4);
+  font: 600 14px/1.2 system-ui, sans-serif;
+  font-size: clamp(11px, 3.9cqi, 14px);
+  pointer-events: none;
+  transition: opacity 120ms ease-out;
+}
+
+[data-dicex-cup="dragging"] .dicex-cup-controls { opacity: 0; }
+
+[data-animation="reduced"] .dicex-cup-controls { transition: none; }
+
+.dicex-cup-controls [data-dicex-hint] {
+  max-width: 22em;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  text-align: center;
+  text-shadow: 0 1px 6px var(--dicex-bg, #16111f);
+}
+
+.dicex-cup-controls [data-dicex-release] {
+  pointer-events: auto;
+  cursor: pointer;
+  font: inherit;
+  padding: 6px clamp(8px, 2cqi, 16px);
+  min-height: 42px;
+  min-width: 76px;
+  flex-shrink: 0;
+  max-width: 64%;
+  overflow-wrap: anywhere;
+  color: #28170e;
+  background: linear-gradient(180deg, #ffe2a2, #d9a354);
+  border: 1px solid #925c24;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 2px #ffe0a080, 0 2px 0 #634021, 0 3px 6px #10071e44;
+}
+
+.dicex-cup-controls [data-dicex-release]:hover { filter: brightness(1.09); }
+.dicex-cup-controls [data-dicex-release]:active { transform: translateY(1px); }
+.dicex-roller .dicex-cup-controls [data-dicex-release]:focus-visible {
+  outline: 2px solid var(--dicex-ink, #ffe3a2);
+  outline-offset: 3px;
+}
+
+@container (max-width: 260px) {
+  .dicex-cup-controls { inset: auto 5px 5px; }
+  .dicex-cup-controls [data-dicex-release] {
+    max-width: 48%;
+    min-height: 38px;
+    padding-inline: 5px;
+  }
 }
 
 @keyframes dicex-drop-2d {
@@ -382,6 +484,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .dicex-cup-controls { transition: none; }
+
   .dicex-roller:not([data-animation="full"]) .dicex-die2d,
   .dicex-roller:not([data-animation="full"]) .dicex-rolling-total {
     animation: none;

@@ -1,6 +1,7 @@
 import * as THREE from "three"
 import RAPIER from "@dimforge/rapier3d-compat"
 import SourceHook from "../src/hook.js"
+import SourceHook2D from "../src/hook_2d.js"
 import { buildDie } from "../src/dice_factory.js"
 import { THEMES } from "../src/pixel_textures.js"
 
@@ -8,27 +9,30 @@ let hook
 const reports = []
 const handlers = new Map()
 
-function mount({ width = 720, height = 360, theme = "arcane", bundled = false } = {}) {
+function mount({ width = 720, height = 360, theme = "arcane", bundled = false, engine = "3d",
+  animation = "full", palette = null } = {}) {
   hook?.destroyed()
   reports.length = 0
   handlers.clear()
   document.body.innerHTML = `<div id="roller" class="dicex-roller"><div class="dicex-stage" data-dicex-stage></div></div>`
   const el = document.getElementById("roller")
   el.style.width = `${width}px`
-  el.classList.add(`dicex-theme-${theme}`)
+  el.classList.add(`dicex-theme-${theme}`, `dicex-engine-${engine}`)
   el.style.setProperty("--dicex-stage-h", `${height}px`)
-  el.dataset.animation = "full"
-  el.dataset.palette = JSON.stringify(THEMES[theme])
-  hook = Object.assign(Object.create(bundled ? window.DicExHooks.DiceRoller : SourceHook), {
+  el.dataset.animation = animation
+  el.dataset.palette = JSON.stringify(palette || THEMES[theme])
+  const source = engine === "2d" ? SourceHook2D : SourceHook
+  const shipped = engine === "2d" ? window.DicExHooks.DiceRoller2D : window.DicExHooks.DiceRoller
+  hook = Object.assign(Object.create(bundled ? shipped : source), {
     el, handleEvent(name, callback) { handlers.set(name, callback) },
     pushEventTo(_el, event, payload) { reports.push({ event, payload }) }
   })
   hook.mounted()
 }
 
-function roll(entries, nonce = 1, authoritative = true) {
+function roll(entries, nonce = 1, authoritative = true, options = {}) {
   reports.length = 0
-  hook._roll({ nonce, authoritative, groups: entries.map(({ sides, value, kept = true, ...extra }) => ({
+  handlers.get("dic_ex:roll:roller")({ nonce, authoritative, ...options, groups: entries.map(({ sides, value, kept = true, ...extra }) => ({
     sides, rolls: [{ value, kept, ...extra }]
   })) })
 }
@@ -37,7 +41,7 @@ function simulate(steps = 600) {
   const scene = hook._scene
   if (!scene) throw new Error("3D scene not initialized")
   scene.stop()
-  for (let i = 0; i < steps && scene.dice.some(die => !die.settled); i++) {
+  for (let i = 0; i < steps && scene.dice.some(die => !die.settled || die.presentation); i++) {
     scene._stepPhysics(1 / 60)
     scene._syncMeshes(1 / 60)
   }
@@ -45,11 +49,33 @@ function simulate(steps = 600) {
   return snapshot()
 }
 
+// Observe real rendered frames, including the camera zoom after landing.
+// The synchronous simulate() helper intentionally skips presentation animation.
+function watchLanding() {
+  const scene = hook._scene
+  const last = scene.dice.map(d => d.mesh.quaternion.clone())
+  const stats = { frames: 0, presentations: 0, changedAfterRest: 0, turns: 0 }
+  const render = scene.renderer.render.bind(scene.renderer)
+  const present = scene._present.bind(scene)
+  scene._present = (...args) => { stats.presentations++; return present(...args) }
+  scene.renderer.render = (...args) => {
+    stats.frames++
+    scene.dice.forEach((d, i) => {
+      if (d.settled && !last[i].equals(d.mesh.quaternion)) stats.changedAfterRest++
+      stats.turns += last[i].angleTo(d.mesh.quaternion) / (Math.PI * 2)
+      last[i].copy(d.mesh.quaternion)
+    })
+    return render(...args)
+  }
+  window.browserHarness.landing = () => stats
+}
+
 function snapshot() {
   const scene = hook._scene
   return {
     reports: reports.slice(),
-    renderer: hook.el.dataset.renderer || "3d",
+    renderer: hook.el.dataset.renderer || (hook._stage ? "2d" : "3d"),
+    cup: hook.el.querySelector("[data-dicex-stage]").dataset.dicexCup || null,
     dice: (scene?.dice || []).map(die => {
       die.mesh.updateMatrixWorld(true)
       const bounds = new THREE.Box3().setFromObject(die.mesh, true)
@@ -66,7 +92,9 @@ function snapshot() {
         return die.sides === 4 ? ay - by : by - ay
       })[0]
       return {
-        sides: die.sides, value: die.value, face: face?.value, settled: die.settled,
+        sides: die.sides, value: die.value, face: face?.value, settled: die.settled, percentile: die.percentile,
+        alignment: face && Math.abs(face.normal.clone().applyQuaternion(die.mesh.quaternion).y),
+        orientation: die.mesh.quaternion.toArray(), forced: !!die.finalQuaternion,
         bottom: bounds.min.y, top: bounds.max.y,
         screenMin: screen.min.toArray(), screenMax: screen.max.toArray(),
         projected: projected.toArray(),
@@ -95,7 +123,7 @@ function atlas(sides, theme = "arcane") {
   document.body.appendChild(atlas)
   const ctx = atlas.getContext("2d")
   ctx.fillStyle = "#e8dfca"; ctx.fillRect(0, 0, atlas.width, atlas.height)
-  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false })
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
   renderer.setSize(width, height - 30)
   const scene = new THREE.Scene()
   scene.background = new THREE.Color("#e8dfca")
@@ -122,7 +150,20 @@ function atlas(sides, theme = "arcane") {
 }
 
 window.browserHarness = {
-  mount, roll, simulate, snapshot, atlas, reports,
+  mount, roll, simulate, snapshot, atlas, reports, watchLanding,
+  destroy() { hook.destroyed() },
+  cupState() {
+    const scene = hook._scene
+    const flat = hook._cup || hook._flat?._cup || hook._fallback?._cup
+    return {
+      state: hook.el.querySelector("[data-dicex-stage]").dataset.dicexCup,
+      dice: flat ? flat.dice.map(d => [d.x, d.y, d.angle]) : [],
+      pose: flat?.pose(),
+      center: scene?._cup?.group.position.toArray(),
+      released: flat?.released || scene?._cup?.released || false,
+      inTray: flat?.inTray || false
+    }
+  },
   result(entries, nonce) {
     handlers.get("dic_ex:result:roller")?.({ nonce, authoritative: true,
       groups: entries.map(({ sides, ...roll }) => ({ sides, rolls: [roll] })) })
@@ -132,7 +173,7 @@ window.browserHarness = {
     let state = value >>> 0
     Math.random = () => { state = (1664525 * state + 1013904223) >>> 0; return state / 4294967296 }
   },
-  ready: () => Boolean(hook?._scene),
+  ready: () => Boolean(hook?._scene || hook?._stage || hook?._flat || hook?._fallback),
   theme(name) { hook.el.dataset.palette = JSON.stringify(THEMES[name]); hook.updated() },
   mode(value) { hook.el.dataset.animation = value; hook.updated() },
   resize(width, height) {

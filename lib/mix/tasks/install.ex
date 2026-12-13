@@ -54,7 +54,7 @@ defmodule Mix.Tasks.DicEx.Install do
 
         import "../vendor/dic_ex.min.js"     // 2D + 3D (~2.7 MB)
         // or, if every roller uses engine="2d":
-        // import "../vendor/dic_ex_2d.min.js" // 2D only (a few KB)
+        // import "../vendor/dic_ex_2d.min.js" // 2D only, no WebGL or Rapier
 
         // then make sure the hook reaches LiveSocket:
         const hooks = { ...(window.DicExHooks || {}) }

@@ -1,6 +1,6 @@
 <p align="center">
   <strong>dicEx</strong><br/>
-  Pixel-art 3D dice roller for Phoenix LiveView
+  Interactive 3D and 2D tabletop dice for Phoenix LiveView
 </p>
 
 <p align="center">
@@ -14,16 +14,16 @@
 > visualization that drops into any LiveView.
 
 `dicEx` computes dice rolls (advantage, drop/keep, explode, reroll) in Elixir so
-modifiers always apply and results are seedable and testable. The tumbling dice
-are theatre: the server decides, the dice land on what it decided.
+modifiers always apply and results are seedable and testable. By default the dice land
+on the server result. In 3D, you can opt into physical outcomes.
 The **core has zero runtime dependencies**; the LiveView component is opt-in.
 
 The component supports these reveal modes:
 
 - **2D engine** — the tumble lands on the value Elixir decided.
-- **3D engine** (default) — dice tumble with real Rapier physics and settle on
-  the faces Elixir decided. Dice the 3D engine can't show exactly (d100, d7…)
-  are shown in 2D for that roll.
+- **3D engine** (default) — dice tumble with Rapier physics and settle on
+  the faces Elixir decided. Automatic server rolls show a d100 as two
+  ten-sided dice. Unsupported shapes such as d7 use 2D for that roll.
 - **Physics-is-truth 3D** (opt-in, `physics={true}`) — dice land where Rapier
   takes them and the landed faces become the result. The browser decides the
   outcome, so a player can cheat; use it only where that is acceptable. It
@@ -48,8 +48,10 @@ The component supports these reveal modes:
   for reproducible sessions.
 - **Structured results** — `%DicEx.Result{}` with per-die outcomes, kept/dropped
   flags, an Elixir `to_map/1` and JSON-encodable `to_json_map/1`.
-- **3D pixel-art dice** — low-poly d4/d6/d8/d10/d12/d20 with procedurally drawn
-  bitmap-font textures and real Rapier physics.
+- **Tabletop dice** — d4/d6/d8/d10/d12/d20 with 256 px procedural faces,
+  engraved vector numerals and polygonal bevels. Read the d4 at its base.
+- **Interactive cup** — choose automatic or manual throws independently of
+  the renderer. Drag to shake and tip, flick, tap or use the keyboard.
 - **Drop-in LiveView component** — inline or modal, themed
   with configurable trays, presets, sizes, animation and accessible results.
 
@@ -60,7 +62,7 @@ Add `dic_ex` to your `mix.exs`:
 ```elixir
 defp deps do
   [
-    {:dic_ex, "~> 0.5"}
+    {:dic_ex, "~> 0.5.1"}
   ]
 end
 ```
@@ -71,9 +73,9 @@ Then:
 mix deps.get
 ```
 
-### Upgrading from 0.3
+### Upgrading to 0.5.1
 
-Update your dependency to `{:dic_ex, "~> 0.5"}` and run:
+Update your dependency to `{:dic_ex, "~> 0.5.1"}` and run:
 
 ```bash
 mix deps.update dic_ex
@@ -81,14 +83,14 @@ mix dic_ex.install  # LiveView users: refresh the vendored JS and CSS
 ```
 
 Then rebuild your application's assets using its usual build command. Ship
-the updated Elixir package and assets together: the 3D geometry corrections
-and final physics-result updates require the new bundle. Core-only users do
+the Elixir package, both hooks and the stylesheet together. Manual rolls
+require the updated JS and CSS. Core-only users do
 not need the asset installation step. Existing valid notation, result maps
 and host notification messages remain supported.
 
 > **Try it in a Livebook** with no project at all — the core needs no Phoenix:
 > ```elixir
-> Mix.install([{:dic_ex, "~> 0.5"}])
+> Mix.install([{:dic_ex, "~> 0.5.1"}])
 > DicEx.roll("2d20kh1 + 5")
 > ```
 
@@ -289,7 +291,7 @@ selection states, and work limits include combinatorial calculations.
 
 ## Phoenix LiveView component (optional)
 
-The 3D dice are an opt-in layer on top of the pure-Elixir core. It needs
+The optional LiveView layer supports both renderers. It needs
 `phoenix_live_view` and `jason` (both `optional: true` in `dic_ex`), and ships
 prebuilt assets you import into your bundle.
 
@@ -306,7 +308,7 @@ prebuilt assets you import into your bundle.
    // assets/js/app.js
    import "../vendor/dic_ex.min.js"        // sets window.DicExHooks (2D + 3D, ~2.7 MB)
    // or, if every roller uses engine="2d", the lightweight bundle:
-   // import "../vendor/dic_ex_2d.min.js"  // 2D only, a few KB
+   // import "../vendor/dic_ex_2d.min.js"  // 2D only, no WebGL or Rapier
 
    const hooks = { ...(window.DicExHooks || {}) }
    const liveSocket = new LiveSocket("/live", Socket, { hooks, /* ... */ })
@@ -337,10 +339,52 @@ def handle_info({:dic_ex_rolled, %{result: result, component: id}}, socket) do
 end
 ```
 
-### Host-owned results
+### Manual throws
 
-To animate a result your own code already decided, push it to the roller's
-hook directly (here the component's DOM id is `spell-stage`):
+Use `roll_mode="manual"` with either engine. The component loads the exact
+pool into a cup. Shake horizontally or vertically, then let go or drag to
+the bottom edge of the stage to tip the cup. A quicker flick adds momentum.
+Tapping the stage or activating the release button with Space or Enter gives
+the dice a full throw even without shaking. Cancelling a touch keeps the
+cup loaded. The controls only handle input inside the stage.
+
+```heex
+<.live_component module={DicExWeb.DiceRoller} id="fireball" default="8d6"
+  engine="3d" roll_mode="manual" physics={true} manual_timeout_ms={30_000}
+  labels={%{cup_hint: "Agita y baja para lanzar", release_label: "Lanzar dados"}}
+  on_roll={self()} />
+```
+
+| Engine | Roll mode | Throw | Outcome |
+| --- | --- | --- | --- |
+| `"3d"` | `"auto"` | Rapier drop | Server by default, physical with `physics={true}` |
+| `"3d"` | `"manual"` | Hollow Rapier cup | Same choice as automatic 3D |
+| `"2d"` | `"auto"` | Animated faces | Server |
+| `"2d"` | `"manual"` | Canvas cup and bouncing dice | Server |
+
+The default manual wait is 30 seconds. On expiry the hook releases the dice.
+The component adds this wait to `reveal_timeout`, so the default server
+fallback is 36 seconds in manual mode and 6 seconds in auto mode.
+Set `manual_timeout_ms` to `0` or `nil` for unlimited player input. In that case
+there is no automatic client release or implicit server deadline. An explicit
+`reveal_timeout` still limits the overall wait on the server.
+
+### Direct hooks for host-owned rolls
+
+Mount the corresponding hook on a stable root with a dedicated ignored child.
+Use a distinct root id per engine when switching hooks. Keep the stage accessible
+so players can reach the release button. The labels can come from the root
+attributes or the roll payload, which takes precedence.
+
+```heex
+<div id="spell-stage" class="dicex-roller dicex-engine-3d" phx-hook="DiceRoller"
+  data-cup-hint="Shake and tip to roll" data-release-label="Release dice">
+  <div id="spell-stage-canvas" class="dicex-stage" data-dicex-stage phx-update="ignore"></div>
+</div>
+```
+
+For 2D use `phx-hook="DiceRoller2D"` and `dicex-engine-2d`. Both accept
+`dic_ex:roll:<id>`. An existing automatic roll works unchanged.
 
 ```elixir
 push_event(socket, "dic_ex:roll:spell-stage", %{
@@ -348,11 +392,46 @@ push_event(socket, "dic_ex:roll:spell-stage", %{
 })
 ```
 
-`dic_ex:landed:spell-stage` then reports the supplied values; treat it as a
-"settled" signal, never as a replacement for your committed result.
-d4/d6/d8/d10/d12/d20 use 3D; other sides reveal the exact value in 2D for that
-roll. `DicEx.renderer_capabilities/0` returns `%{authoritative_3d: true}` so
-hosts can feature-detect it across versions.
+For a manual physical throw, keep a valid server result as a fallback and
+use a fresh nonce. The host can also send `authoritative: true` to present
+its own values through the same cup.
+
+```elixir
+payload =
+  fallback_result
+  |> DicEx.Result.to_roll_event()
+  |> Map.merge(%{
+    nonce: token, authoritative: false, roll_mode: "manual",
+    manual_timeout_ms: 30_000,
+    cup_hint: "Agita el cubilete y bájalo para lanzar",
+    release_label: "Lanzar dados"
+  })
+
+push_event(socket, "dic_ex:roll:spell-stage", payload)
+```
+
+- **3D** emits `dic_ex:landed:spell-stage` with `%{"nonce" => token, "values" => values}`.
+  With `authoritative: true` these are the supplied values. With `false` the
+  hook reads the actual landed normals, keeping the physical rotations.
+  Values follow the order of `groups` and then `rolls`, including dropped
+  dice and skipping constants. Preserve that order when validating the roll.
+- **2D and fallback** emit `dic_ex:settled:spell-stage` with `%{"nonce" => token}`.
+  Use the server result. Unsupported geometry or a lost WebGL context can
+  take this path even when the requested engine is 3D.
+- Only one completion is sent for the current throw. A newer roll supersedes
+  the previous one. Reject stale nonces and validate counts, integer types
+  and ranges before accepting client values. A client can fabricate valid
+  faces. Keep the server authoritative for untrusted players.
+- To confirm keep/drop flags or commit a fallback, push `dic_ex:result:spell-stage`
+  with `Map.put(DicEx.Result.to_roll_event(result), :nonce, token)`. This
+  closes a pending cup or updates the display without another throw or report.
+- The host owns its own timeout. Allow time for the gesture plus the tumble.
+  Omitting `manual_timeout_ms` uses 30 seconds. An explicit `0` or JSON `null`
+  disables the client timer.
+
+Feature-detect the installed renderer using map patterns. Version 0.5.1 returns
+`%{authoritative_3d: true, manual_3d: true, manual_2d: true, d4_bottom_read: true}`
+from `DicEx.renderer_capabilities/0`.
 
 ### Component options
 
@@ -361,11 +440,13 @@ hosts can feature-detect it across versions.
 | `:default`        | `"1d20"`     | Initial expression (re-applied only when it changes)          |
 | `:theme`          | `"obsidian"` | Built-in name (`obsidian`, `arcane`, `dnd`, `frost`, `forest`, `neon`) or palette map |
 | `:theme_overrides` | `%{}`       | Safe palette overrides layered on the selected theme |
-| `:engine`         | `"3d"`       | `"3d"` (Three.js + Rapier) or `"2d"` (canvas, no physics)     |
+| `:engine`         | `"3d"`       | `"3d"` (Three.js + Rapier) or `"2d"` (canvas) |
+| `:roll_mode` | `"auto"` | `"auto"` or `"manual"` in either engine |
+| `:manual_timeout_ms` | `30_000` | Time to automatic release, `0` or `nil` disables it |
 | `:physics`        | `false`      | `true` ⇒ 3D landed faces become the result (client-decided)   |
 | `:rng`            | `nil`        | RNG module or `{module, state}`; `nil` ⇒ `DicEx.RNG.Default`  |
 | `:limits`         | `[]`         | Limits: `max_dice`, `max_sides`, `max_length`, `max_rolls` |
-| `:labels`         | English      | `%{add:, clear:, roll:, rolling:, placeholder:, input:}`      |
+| `:labels`         | English      | `%{add:, clear:, roll:, rolling:, placeholder:, input:, cup_hint:, release_label:}`      |
 | `:reveal_timeout` | `6000`       | ms before revealing if the dice never report settling         |
 | `:on_roll`        | `nil`        | pid, name, `{name, node}`, `{:global, _}` or `{:via, _, _}`   |
 | `:quick_dice`     | Standard tray | List of sides or notation labels, e.g. `[6, 20, "d%", "dF"]` |
@@ -400,27 +481,38 @@ Combine a themed tray with game-specific presets:
 ```
 
 Palette updates repaint dice already on the stage. Reduced motion uses a
-brief static 2D reveal; `animation="none"` reveals immediately. Fate, custom
+brief static 2D reveal or a stationary cup until manual release.
+`animation="none"` and hidden stages reveal immediately. Fate, custom
 faces and clamped values that a physical die cannot represent use 2D for that
 roll. Roll payloads, component callbacks and nonce handling remain compatible.
 
-The 2D renderer reuses up to 128 cached face canvases per component (at most
-2 MiB of face pixels), invalidates them on theme changes and releases them on
+The 2D renderer reuses up to 64 cached face canvases per component (at most
+16 MiB of face pixels), invalidates them on theme changes and releases them on
 teardown. Hidden tabs pause animation work. Invalid component limits, non-text
 or invalid-UTF-8 defaults, and invalid reveal timeouts display a configuration
 error and block rolls until corrected. Dice syntax errors are shown on submission.
 
-The d4 uses conventional vertex numbering: read the value repeated beside the
-upper vertex on its visible faces. Other 3D dice show their result on the top
-face; authoritative results are oriented for reading, and 6/9 have bottom
-markers. Dropped dice are dimmed, including after a physics-mode result is
-confirmed. Dense pools use smaller dice and an adjusted camera to keep every
-die visible. The renderer never silently drops outcomes from a large pool.
+Read the **d4 along its resting edges**. Each visible triangle repeats the
+value of the neighbouring face on the table. The other dice show their
+result on top. Underlines distinguish 6 from 9. Dropped dice are dimmed,
+including after a physics-mode result is confirmed. Dense pools use smaller
+dice and an adjusted camera to keep every die visible.
+
+Automatic 3D rolls with `authoritative: true` simulate the whole hand together
+before the first frame. A fixed rotation of each die's markings maps the
+requested face onto the physical landing face. The dice keep their natural
+orientation when they stop. Manual rolls and physics-decided rolls still
+simulate live.
+
+An automatic server d100 uses a tens die (00–90) and a units die (0–9).
+For example, 90 and 4 give 94. A pair of zeroes gives 100. Both dice share
+the same kept flag and occupy **one** position in the reported `values` list.
+A manual or physics-decided hand containing a d100 still uses the 2D fallback.
 
 `Result.to_roll_event/1` includes an exact `display_value` string only for
 integers outside JavaScript's safe numeric range. The numeric `value` field is
 retained; the 2D renderer displays long scores as text so digits are not rounded
-away or clipped out of the bitmap font.
+away or clipped by the face.
 
 ## Building assets from source
 
@@ -428,7 +520,8 @@ The package ships prebuilt assets. To rebuild after editing `assets/src/`:
 
 ```bash
 mix dic_ex.build        # -> priv/static/dic_ex.min.js and dic_ex_2d.min.js
-mix dic_ex.test_assets  # Node's built-in lifecycle and face-orientation tests
+pnpm --dir assets exec playwright install chromium  # once per browser version
+mix dic_ex.test_assets  # Node geometry, lifecycle, physics and Playwright checks
 ```
 
 Requires Node.js + a JS package manager (pnpm/bun/npm; the build task installs
@@ -437,9 +530,10 @@ the full development and release workflow.
 
 The 3D hook recovers to 2D if scene initialization fails or the WebGL context is
 lost, releasing the graphics and physics resources it already owned; a queued
-or committed roll keeps its values. Hidden or zero-sized canvases pause, settled scenes stop their
-animation loop, and a die that never comes to rest is locked after 4.5 s so a
-roll always finishes.
+or committed roll keeps its values. Hidden or zero-sized WebGL canvases pause.
+Settled scenes stop their animation loop. The 3D safety cap is 4.5 seconds
+for auto rolls and 5.35 seconds after manual release. A cup waiting for a
+gesture does not consume that time.
 
 ## Architecture
 

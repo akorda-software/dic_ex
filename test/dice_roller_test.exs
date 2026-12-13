@@ -77,6 +77,116 @@ defmodule DicExWeb.DiceRollerTest do
     end
   end
 
+  describe "manual rolls" do
+    test "hosts can detect each mode and old components still start automatically" do
+      assert DicEx.renderer_capabilities() == %{
+               authoritative_3d: true,
+               manual_3d: true,
+               manual_2d: true,
+               d4_bottom_read: true
+             }
+
+      for opts <- [%{}, %{roll_mode: :unknown}] do
+        assert [[_, %{roll_mode: "auto"}]] = socket(opts) |> roll("d6") |> pushed()
+      end
+    end
+
+    test "manual cup options are independent of engine and authority" do
+      for {engine, physics, authoritative} <- [
+            {"3d", true, false},
+            {"3d", false, true},
+            {"2d", true, true},
+            {"2d", false, true}
+          ] do
+        opts = %{
+          roll_mode: "manual",
+          engine: engine,
+          physics: physics,
+          labels: %{"cup_hint" => "Agita el cubilete", "release_label" => "Lanzar dados"}
+        }
+
+        rendered = render_component(DiceRoller, Map.to_list(Map.put(opts, :id, "roller")))
+        assert rendered =~ ~s(data-release-label="Lanzar dados")
+        assert rendered =~ ~s(data-cup-hint="Agita el cubilete")
+        assert rendered =~ ~s(data-roll-mode="manual")
+        refute rendered =~ ~s(aria-hidden="true")
+
+        pending = socket(opts) |> roll("8d6")
+
+        assert [
+                 [
+                   "dic_ex:roll:roller",
+                   %{
+                     roll_mode: "manual",
+                     manual_timeout_ms: 30_000,
+                     authoritative: ^authoritative,
+                     nonce: 1,
+                     groups: [%{sides: 6, rolls: rolls}],
+                     cup_hint: "Agita el cubilete",
+                     release_label: "Lanzar dados"
+                   }
+                 ]
+               ] = pushed(pending)
+
+        assert length(rolls) == 8
+        assert Process.read_timer(pending.assigns.reveal_timer) in 35_000..36_000
+      end
+    end
+
+    test "zero and nil have no implicit reveal deadline and preserve exact landed order" do
+      for timeout <- [0, nil] do
+        pending =
+          socket(%{
+            roll_mode: "manual",
+            physics: true,
+            manual_timeout_ms: timeout,
+            on_roll: self()
+          })
+          |> roll("1d4+2d20kh1")
+
+        assert [[_, %{manual_timeout_ms: ^timeout, authoritative: false}]] = pushed(pending)
+        refute pending.assigns.reveal_timer
+        refute_received {:dic_ex_rolled, _}
+        params = %{"nonce" => 1, "values" => [3, 5, 17]}
+        done = event(pending, "dic_ex:landed:roller", params)
+        assert done.assigns.result.total == 20
+        assert ["dic_ex:result:roller", %{nonce: 1, total: 20}] = List.last(pushed(done))
+        assert_received {:dic_ex_rolled, %{result: %{total: 20}}}
+        event(done, "dic_ex:landed:roller", params)
+        refute_received {:dic_ex_rolled, _}
+      end
+    end
+
+    test "explicit server timeout closes a waiting cup, stale timers are harmless" do
+      opts = %{
+        roll_mode: "manual",
+        manual_timeout_ms: 0,
+        reveal_timeout: 20,
+        labels: %{release: "Lanzar"}
+      }
+
+      pending = socket(opts) |> roll("d20")
+      assert [[_, %{release_label: "Lanzar"}]] = pushed(pending)
+      assert_receive {:phoenix, :send_update, {{DiceRoller, "roller"}, %{reveal_nonce: 1}}}, 500
+      {:ok, done} = DiceRoller.update(%{reveal_nonce: 1}, pending)
+      refute done.assigns.rolling
+      assert ["dic_ex:result:roller", %{nonce: 1}] = List.last(pushed(done))
+      {:ok, next} = DiceRoller.update(%{reveal_nonce: 1}, roll(done, "d6"))
+      assert next.assigns.rolling
+    end
+
+    test "manual timeout validation and overflow protection" do
+      for timeout <- [-1, "6000", 2.5, 4_294_967_296] do
+        invalid = socket(%{roll_mode: "manual", manual_timeout_ms: timeout}) |> roll("d6")
+        assert invalid.assigns.error =~ "manual_timeout_ms"
+        refute invalid.assigns.rolling
+      end
+
+      max = socket(%{roll_mode: "manual", manual_timeout_ms: 4_294_967_295}) |> roll("d6")
+      assert is_reference(max.assigns.reveal_timer)
+    end
+  end
+
   describe "landed events" do
     test "clearing the input mid-roll does not crash the reveal" do
       socket = socket() |> roll("1d20") |> event("clear", %{})
